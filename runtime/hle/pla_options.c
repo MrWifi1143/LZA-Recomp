@@ -131,6 +131,8 @@ int pkm_files_get(void);
 void pkm_files_set(int v), pkm_files_run(int v);
 static int get_pklink(void) { return g_settings.pkhex_link >= 0 && g_settings.pkhex_link <= 2 ? g_settings.pkhex_link : 0; }
 static void set_pklink(int i) { g_settings.pkhex_link = i; pkm_link_apply(); }
+static int get_rumb(void) { return clampi((int)(g_settings.rumble * 10 + 0.5f), 0, 10); }
+static void set_rumb(int v) { g_settings.rumble = (float)v / 10; }
 static int get_vol(void) { return clampi((int)(g_settings.volume * 10 + 0.5f), 0, 10); }
 static void set_vol(int v) { g_settings.volume = (float)v / 10; }
 
@@ -176,6 +178,8 @@ static const Row k_rows[] = {
     {"Mouse Horizontal", "Choose which way the camera turns when you move the mouse left and right.", CHOICE, 2,
      {"Regular", "Inverted"}, get_minvx, set_minvx},
     {"Stick Dead Zone", "Choose how far a controller's sticks must move before they count.", BAR10, 0, {0}, get_dz, set_dz},
+    {"Vibration Strength", "Choose how strongly a controller vibrates. The game's Controller Rumble option turns it off.",
+     BAR10, 0, {0}, get_rumb, set_rumb},
     {"Master Volume", "Adjust the volume of all of the game's sound.", BAR10, 0, {0}, get_vol, set_vol},
     {"PKHeX Link", "Let PKHeX's LiveHeX plugin edit your boxes as you play, from this PC or your network.",
      CHOICE, 3, {"Off", "This PC", "Network"}, get_pklink, set_pklink},

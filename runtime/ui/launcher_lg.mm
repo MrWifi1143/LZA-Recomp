@@ -375,6 +375,18 @@ static void controller_section(void) {
     }
     ImGui::PushItemWidth(420);
     ImGui::SliderFloat(T("Stick dead zone", "Zona morta do analógico"), &g_settings.stick_deadzone, 0.0f, 0.40f, "%.2f");
+    {   // (a share of what the game asks for: 0..100%, stored 0..1; the game's Controller Rumble still turns it off)
+        float pct = g_settings.rumble * 100.0f;
+        if (ImGui::SliderFloat(T("Vibration strength", "Força da vibração"), &pct, 0.0f, 100.0f, "%.0f%%"))
+            g_settings.rumble = pct < 0 ? 0 : pct > 100 ? 1 : pct / 100.0f;
+        if (g_npads) {
+            ImGui::SameLine();
+            if (ImGui::Button(T("Test", "Testar"))) {
+                uint16_t v = (uint16_t)(g_settings.rumble * 65535.0f);
+                SDL_RumbleGamepad(g_pads[0], v, v, 400);
+            }
+        }
+    }
     ImGui::PopItemWidth();
     if (!bind_is_default(BIND_DEV_PAD) && ImGui::Button(T("Restore default buttons", "Restaurar botões padrão"))) bind_reset(BIND_DEV_PAD);
     ImGui::TextDisabled("%s", T("Buttons work by position, like a Switch controller: the right face button is A.",

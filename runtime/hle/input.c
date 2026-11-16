@@ -1415,6 +1415,7 @@ void input_rumble(uint32_t h, const float *v) {
     int m = (int)(h & 1);
     g_vib[m][0] = v[0] > 0 ? (v[0] < 1 ? v[0] : 1) : 0, g_vib[m][1] = v[2] > 0 ? (v[2] < 1 ? v[2] : 1) : 0;
     float lo = g_vib[0][0] > g_vib[1][0] ? g_vib[0][0] : g_vib[1][0], hi = g_vib[0][1] > g_vib[1][1] ? g_vib[0][1] : g_vib[1][1];
+    lo *= g_settings.rumble, hi *= g_settings.rumble;  // (Vibration Strength: Settings / larecomp.ini rumble_strength)
     uint16_t l16 = (uint16_t)(lo * 65535.0f), h16 = (uint16_t)(hi * 65535.0f);
     static uint16_t last_l = 1, last_h = 1;
     static uint64_t last_t;

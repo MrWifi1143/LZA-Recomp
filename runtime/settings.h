@@ -38,6 +38,7 @@ typedef struct {
     int game_opts;       // the game's own settings (text speed, camera, volumes...) as its save last had them, -1 not seen yet
     int game_opts_next;  // ... as the launcher set them: put in the game when it loads the save, -1 none (hle/pla_options.c)
     float stick_deadzone;  // a controller's sticks: the share of their travel read as rest (runtime/hle/input.c)
+    float rumble;          // a controller's vibration strength, 1 = as the game asks (runtime/hle/input.c)
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
