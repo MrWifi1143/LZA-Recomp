@@ -115,6 +115,8 @@ static int get_msens(void) { return clampi((int)(g_settings.mouse_sens / 0.025f 
 static void set_msens(int v) { g_settings.mouse_sens = 0.025f * (float)(v + 1); }
 static int get_dz(void) { return clampi((int)(g_settings.stick_deadzone / 0.04f + 0.5f), 0, 10); }
 static void set_dz(int v) { g_settings.stick_deadzone = 0.04f * (float)v; }
+static int get_rumb(void) { return clampi((int)(g_settings.rumble * 10 + 0.5f), 0, 10); }
+static void set_rumb(int v) { g_settings.rumble = (float)v / 10; }
 static int get_minvy(void) { return g_settings.mouse_invert_y ? 1 : 0; }
 static void set_minvy(int i) { g_settings.mouse_invert_y = i == 1; }
 static int get_minvx(void) { return g_settings.mouse_invert_x ? 1 : 0; }
@@ -146,6 +148,8 @@ static const Row k_rows[] = {  // (per tab in this order; Gameplay's first is th
     {0, "Button Prompts", "Choose which button prompts show. Auto shows the ones you are playing with.", CHOICE, 5,
      {"Auto", "Switch", "Xbox", "PlayStation", "Keyboard"}, get_prompts, set_prompts},
     {0, "Stick Dead Zone", "Choose how far a controller's sticks must move before they count.", BAR10, 0, {0}, get_dz, set_dz},
+    {0, "Vibration Strength", "Choose how strongly a controller vibrates. The game's Rumble option turns it off.", BAR10, 0,
+     {0}, get_rumb, set_rumb},
     {0, "Mouse Camera", "Choose whether a click in the game lets the mouse turn the camera. Esc lets it go.",
      CHOICE, 2, {"On", "Off"}, get_mcam, set_mcam},
     {0, "Mouse Sensitivity", "Choose how far the camera turns when you move the mouse.", BAR10, 0, {0}, get_msens, set_msens},
