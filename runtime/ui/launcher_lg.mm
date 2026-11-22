@@ -1275,6 +1275,8 @@ extern "C" void launcher_lg_run(const char *root) {
         // (runtime/discord.c: "Playing" with the area and frame rate on the player's Discord profile; applies at once)
         ImGui::Checkbox(T("Show what you're playing on Discord", "Mostrar o que você está jogando no Discord"), &g_settings.discord_presence);
         ImGui::Checkbox(T("Check for updates at start", "Procurar atualizações ao iniciar"), &g_settings.check_updates);
+        // (runtime/hle/pla_bootlogo.c: straight to the title)
+        ImGui::Checkbox(T("Skip the Game Freak logo at start", "Pular o logo da Game Freak ao iniciar"), &g_settings.skip_logo);
         const char *const pk_names[] = {T("Off", "Desligado"), T("This PC", "Este PC"), T("Network", "Rede")};
         ImGui::Combo(T("PKHeX Link (LiveHeX, port 6000)", "PKHeX Link (LiveHeX, porta 6000)"), &pk_i, pk_names, 3);
         // (runtime/nvn/glyphs.c: the game's button icons redrawn for the controller in use)

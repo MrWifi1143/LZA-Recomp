@@ -848,6 +848,8 @@ void pla60_configure(const char *exefs) {
             // the menu navigator's core, the scroll lists' select cell)
             extern void pla_options_configure(void);
             pla_options_configure();
+            extern void pla_bootlogo_configure(void);  // (runtime/hle/pla_bootlogo.c: the Game Freak logo skipped)
+            pla_bootlogo_configure();
         }
     }
     for (size_t i = 0; i < sizeof k_legends60 / sizeof *k_legends60; i++)
