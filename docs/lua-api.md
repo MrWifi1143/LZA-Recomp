@@ -252,6 +252,7 @@ off(id)
 | `log(...)` / `print(...)` | Writes to the log (`[lua] <mod>: ...`). |
 | `game.name` | `"za"` or `"pla"`. Also `game.dt` (the last frame's seconds), `game.title`, `game.frame()`. |
 | `game.work(name [, value])` | One of the game's own progress values ("works", the numbers its story scripts read and set): its value, or `nil` when the game has none by that name (yet). With `value` it writes it, so be careful: the story reads these. **Z-A**: e.g. `"SYS_WORK_PHASE"`. **Arceus**: e.g. `"WPHA_STORY"`, and its flags as `"flag:<name>"` (0 / 1). **Z-A** also answers `"money"` (the player's money, 0..9,999,999) and `"item:<id>"` (how many of an item the bag holds, 0..999) - read and written in place (runtime `hle/warp.c`). |
+| `game.menu_up()` | `true` while a game screen is over the field - a menu with a cursor (the map, the bag, ...), or the player's camera not turning (a menu without buttons, a dialogue, a cutscene, a battle) - and for 10 frames after; `false` in the field (mod API 9, runtime `hle/menu_mouse.c`; `false` with an older game build). Z-A's talk on A (`talk` events of script characters) keeps off while it is `true`, and so do the quest library's talks, marks and tracker. |
 | `lua.stats()` | What the scripts cost (below). |
 
 ### The console
@@ -982,7 +983,8 @@ quest.define{
 | `auto_accept` | `true`: taken without the window. |
 | `mark` | `false`: no **!** over the giver. |
 | `dialogue` | (Z-A) `"overlay"`: the overlay's box instead of the game's message window. |
-| `native` | **Arceus**: the game's request list entry it shows as (`"sub_901"`, made by Studio): its progress is set to 10 when accepted and 255 when done. **Z-A**: `{id = "sub_0227", work = "SYS_WORK_QUEST_227"}` - the quest's own side mission (below). |
+| `native` | The game's own entry the quest also is (Studio's Quest Builder makes it), one shape in both games: `{id, work, events, rewards, tracker}` - see **Native quests** below. **Arceus**: `{id = "sub_901", events = true, rewards = true}` (or the older `"sub_901"`). **Z-A**: `{id = "sub_0227", work = "SYS_WORK_QUEST_227"}` (`events` on unless `false`). |
+| `tracker` | `true` (or `native.tracker`): the overlay's tracker panel (and on Arceus its marker) even for a `native` quest (else the game's own list / tracker shows the goal). |
 
 **Step kinds**
 
@@ -998,6 +1000,12 @@ quest.define{
 | `time` | `when` (`"night"` / `"day"`) | (Z-A) the game's `IsDayTime()` says so. Arceus: no clock reader yet - the step passes at once |
 | `wait` | `seconds` | that many seconds of play (kept across restarts) |
 | `custom` | | the mod's own code calls `quest.advance(id)` |
+
+**Native quests** - one `native` shape in both games, `{id, work, events, rewards, tracker}` (Studio's Quest Builder
+writes it; the older Arceus `native = "sub_901"` still works): the quest is an entry of the game's own list too, its
+progress the game's - 1 offered / not taken, 10 x step, 10 x (steps + 1) to hand in, 255 done - with the game's
+banners when it is taken and done (`events`). `id` the entry, `work` (Z-A) the save work its progress lives in,
+`rewards` (Arceus) the game gives the Pokémon and the money too, `tracker` the overlay's panel kept. Per game:
 
 **Z-A: native side missions** (`native = {id, work}`, written by Studio's Quest Builder - "Also list it in the game's
 side missions"): the quest has an entry of its own in the game's side mission list (`ik_event/bin/quest/sub_quest.bin`,
@@ -1041,6 +1049,38 @@ right. Two mods' side missions are merged by the runtime at load (`runtime/modme
 | events | `quest_started (id)`, `quest_step (id, step done)`, `quest_progress (id, n, of)`, `quest_done (id)`. |
 | console | `quests` (every quest and where it is), `quest start / next / done / reset / track <id>`, `quest step <id> <n>`, `quest journal`. |
 
+**Arceus: the game's own request** (`native`; Legends Studio makes it when *Also list it in the game's own requests*
+is ticked - its `formats/questnative.h`): a request entry of the mod's (`sub_9NN`, a copy of sub_001 made anew each
+time the quest is saved) with **one stage per step** - progress 1 offered, 10 x step, 10 x (steps + 1) when it is
+handed back, 255 done - each stage its own objective line and its own **guidance marker** (a trigger zone without a
+trigger at the giver, the step's character, the place to go or the first spot to search: none for a catch or a wait),
+its **rewards box** (the items, as the game's own `item_add` rewards; the money as a `money_add` row), the description
+wrapped as the game's are (the Pokémon and the money said after it: the box draws only items), each reward Pokémon a
+`poke_add` preset of the mod's (`bin/pokemon/data/poke_add.bin`, `lzq_<id>_<n>`), and two events of its own,
+`ev_lzq_<id>_start` / `_end`. `native = {id = "sub_901", events = true, rewards = true}`:
+* accepted: the start event (the `call_event` action) shows the game's **"Request N" banner**; once it's closed (the
+  event waits meanwhile; the quest's Talk prompts are off and talks wait, so the A that closes it starts none) and 60
+  frames later the event runs `quest_start <id> TRUE` - progress 10, the game's tracker shows the first objective;
+* each step: `quest_progress_set <id> <10 x step>` - Missions & Requests' objective follows, the field tracker shows the
+  new one, the guidance marker moves (field and map, while the request is guided - A in Missions & Requests);
+* handed in: the end event's **COMPLETE banner with the rewards box**, then `quest_end <id> TRUE` - 255 (COMPLETE in the
+  list), **the game gives the items and the money**; then the library runs the game's `poke_add` with each preset (the
+  game's own "Eevee Lv. 5 - number caught" popup) and says the Pokémon and the money in notices.
+The library waits for the request's progress to show the event's `quest_start` / `quest_end` (`banner_poll`; after 2
+minutes it runs them itself). Why the events: called from field code the banners never closed (they piled up, then the
+game crashed); from an event that returned the frame the banner closed, closing it crashed the game (its text fetch,
+guest 0x70015a6e68) - the 60 frames after it fix that. Without `events` / `rewards` (older quests): `quest_start` /
+`quest_end` directly, the library's notices, and the library gives the Pokémon and the money. A native quest hides the
+overlay's tracker panel and diamond marker (the game's tracker and markers say it; `tracker = true` keeps them), and
+keeps the **!** / **?** over its characters and a collect step's sparkles (the game marks only the first spot). After a
+load the request's progress is set quietly to match the quest (`SetProgress`).
+Not done: Pokémon / money rows drawn in the rewards box - the box's text rows (kind `0xf01ae79b0514be34`) work only with
+the game's own reward labels (a label of ours crashed the list; `msg_questlist_sub_reward_question` draws "???"). The
+Missions & Requests list stays hidden until the story turns it on (`FSYS_QUEST_MENU_DISABLE`, phase 12000); the field
+tracker works before that. Mods' request lists don't merge (one mod with native quests at a time). A battle step
+counts a battle run from as done too (the game keeps no result a script can read). A shiny reward Pokémon has no
+preset field: then the library gives the Pokémon and the money.
+
 **Cost**: nothing until a mod defines a quest. Then a check a few times a second (the steps, a giver's spawn), a box
 read every half second while a catch step is on, the J key's handler (scripts then tick every frame), and the overlay
 while there is something to show (the tracker, a **!** near, a talk box). Measured with `lua.stats` (i9-12900K, other
@@ -1073,4 +1113,13 @@ reload).
   game thread, and the move setter published "ready" before allocating its scratch, so the other thread passed a scratch
   of 0 (on Windows hle_alloc's commit held that window open every time). Checked under Wine: the Lost Charm played through
   and the Town Walk walkers walking; Arceus' Windows build plays the quest too.
+* Arceus native request (2026-11-22, `testout/quests/pla-native2`): a 6-step quest (talk, go, collect, a real catch, a
+  battle, items) as request #123 - the offered marker over the giver, accepted (the game's tracker), each objective in
+  the tracker and Missions & Requests, the guidance marker on Hana / the rock / the first spot, the rewards box (Poké
+  Ball x5, Potion x2), handed in: COMPLETE, the game gave 5 Poké Balls and 2 Potions (28 -> 33, 10 -> 12), the library
+  500 money and the Eevee (box 5); then with the banners and native rewards (`testout/quests/pla-native2/final2`): the
+  Request banner after the accept line, closed with A by the giver (no talk started), the tracker, the COMPLETE banner
+  with the rewards, the game giving the Poké Balls, Potions and money and the Eevee (its own popup), menus free after
+  both, done kept across a saved restart. The **catch step with a thrown ball** (a wild Bidoof, ZL lock-on + ZR) and the
+  **battle step** (a wild Chimchar, `battle.wild("hikozaru_01")`, won: `battle_end` fired, the step done) both work.
 Shots and logs: `testout/quests/` (final-za, final-pla, fix-za, fix-pla).
