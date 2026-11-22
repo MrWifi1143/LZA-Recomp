@@ -982,7 +982,8 @@ quest.define{
 | `auto_accept` | `true`: taken without the window. |
 | `mark` | `false`: no **!** over the giver. |
 | `dialogue` | (Z-A) `"overlay"`: the overlay's box instead of the game's message window. |
-| `native` | (Arceus) the game's request list entry it shows as (`"sub_901"`, made by Studio): its progress is set to 10 when accepted and 255 when done. |
+| `native` | (Arceus) the game's own request it is (made by Studio's Quest Builder): `{id = "sub_901"}` (or just `"sub_901"`) - see **Arceus: the game's own request** below. |
+| `tracker` | `true`: the overlay's tracker panel and marker even for a `native` quest (else the game's own tracker and markers show it). |
 
 **Step kinds**
 
@@ -1028,6 +1029,28 @@ quest.define{
 | events | `quest_started (id)`, `quest_step (id, step done)`, `quest_progress (id, n, of)`, `quest_done (id)`. |
 | console | `quests` (every quest and where it is), `quest start / next / done / reset / track <id>`, `quest step <id> <n>`, `quest journal`. |
 
+**Arceus: the game's own request** (`native`; Legends Studio makes it when *Also list it in the game's own requests*
+is ticked - its `formats/questnative.h`): a request entry of the mod's (`sub_9NN`, a copy of sub_001 made anew each
+time the quest is saved) with **one stage per step** - progress 1 offered, 10 x step, 10 x (steps + 1) when it is
+handed back, 255 done - each stage its own objective line and its own **guidance marker** (a trigger zone without a
+trigger at the giver, the step's character, the place to go or the first spot to search: none for a catch or a wait),
+its **rewards box** (the items, as the game's own `item_add` rewards), the description wrapped as the game's are. The
+library moves it with the game's own trigger actions, run through `AppCommand.ExecuteEventCommand` in the field script:
+* accepted: `quest_start <id> TRUE` - progress 10; the game's field tracker shows the request and its first objective;
+* each step: `quest_progress_set <id> <10 x step>` - Missions & Requests' objective follows, the field tracker shows the
+  new one, the guidance marker moves (field and map, while the request is guided - A in Missions & Requests);
+* handed in: `quest_end <id> TRUE` - 255 (COMPLETE in the list) and **the game gives the items**; the library gives the
+  Pokémon and the money and says each in a notice ("Got Poké Ball x5", "Request complete: ...").
+A native quest hides the overlay's tracker panel and diamond marker (the game's tracker and markers say it;
+`tracker = true` keeps them), and keeps the **!** / **?** over its characters and a collect step's sparkles (the game
+marks only the first spot). After a load the request's progress is set quietly to match the quest (`SetProgress`).
+Not used (2026-11-22, `testout/quests/pla-native2/banner-research`): the game's "Request N" / COMPLETE banners
+(`AppCommand.CallMssnStart` / `CallMssnEnd`): from field code they never closed; from an event of the mod's own they
+showed but closing one crashed the game. The Missions & Requests list stays hidden until the story turns it on
+(`FSYS_QUEST_MENU_DISABLE`, phase 12000); the field tracker works before that. Mods' request lists don't merge (one mod
+with native quests at a time). A battle step counts a battle run from as done too (the game keeps no result a script
+can read).
+
 **Cost**: nothing until a mod defines a quest. Then a check a few times a second (the steps, a giver's spawn), a box
 read every half second while a catch step is on, the J key's handler (scripts then tick every frame), and the overlay
 while there is something to show (the tracker, a **!** near, a talk box). Measured with `lua.stats` (i9-12900K, other
@@ -1060,4 +1083,10 @@ reload).
   game thread, and the move setter published "ready" before allocating its scratch, so the other thread passed a scratch
   of 0 (on Windows hle_alloc's commit held that window open every time). Checked under Wine: the Lost Charm played through
   and the Town Walk walkers walking; Arceus' Windows build plays the quest too.
+* Arceus native request (2026-11-22, `testout/quests/pla-native2`): a 6-step quest (talk, go, collect, a real catch, a
+  battle, items) as request #123 - the offered marker over the giver, accepted (the game's tracker), each objective in
+  the tracker and Missions & Requests, the guidance marker on Hana / the rock / the first spot, the rewards box (Poké
+  Ball x5, Potion x2), handed in: COMPLETE, the game gave 5 Poké Balls and 2 Potions (28 -> 33, 10 -> 12), the library
+  500 money and the Eevee (box 5). The **catch step with a thrown ball** (a wild Bidoof, ZL lock-on + ZR) and the
+  **battle step** (a wild Chimchar, `battle.wild("hikozaru_01")`, won: `battle_end` fired, the step done) both work.
 Shots and logs: `testout/quests/` (final-za, final-pla, fix-za, fix-pla).

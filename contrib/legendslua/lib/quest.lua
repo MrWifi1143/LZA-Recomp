@@ -417,10 +417,48 @@ function Q:available()
   end
   return true
 end
-local NATIVE = "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(%q), %d)"
-local function native(q, v)  -- (Arceus: the game's own request list entry Studio made for it shows this progress)
-  if ZA or not q.def.native then return end
-  q.env.game.script(fmt(NATIVE, q.def.native, v), function(_, err) if err then report(q, "native request", err) end end)
+-- ---- Arceus: the game's own request (Legends Studio's Quest Builder makes it: native = {id = "sub_901"}, or the older
+-- native = "sub_901") - Missions & Requests, the field HUD's tracker, the map / field guidance markers and the rewards
+-- box are the game's. Its stages are 1 offered, 10 * step, 10 * (steps + 1) handed back, 255 done (Studio's
+-- formats/questnative.h makes one per step). Moved with the game's own trigger actions (AppCommand.ExecuteEventCommand
+-- in the field script): quest_start TRUE = progress 10 and the game's guidance on it (its tracker shows), then
+-- quest_progress_set, quest_end = 255 and the entry's item rewards given by the game. The game's "Request N" / COMPLETE
+-- banners (CallMssnStart / CallMssnEnd) are not used: from field code they never close, and run in an event of the
+-- mod's own closing one crashed the game (2026-11-22) - our notices say it. (Z-A: none of this - its own native design.)
+local function native_id(q)
+  if ZA then return nil end
+  local n = q.def.native
+  if type(n) == "table" then return n.id end
+  return n
+end
+local function native_value(q, r)  -- (the stage the request shows for where the quest is)
+  if r.s == "done" then return 255 elseif r.s == "ready" then return 10 * (#q.def.steps + 1)
+  elseif r.s == "active" then return 10 * (r.step or 1) end
+  return 1
+end
+local QL = "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList()"
+local EXEC = "AppCommand.ExecuteEventCommand(FnvHash64.new(%q), FnvHash64.new(\"\"), %s)"
+local function exec(kind, ...)  -- (one of the game's trigger actions, its arguments strings)
+  local a = {}
+  for i, v in ipairs({...}) do a[i] = fmt("%q", tostring(v)) end
+  return fmt(EXEC, kind, table.concat(a, ", "))
+end
+local function native_run(q, code, what)
+  q.env.game.script(code, function(_, err) if err then report(q, "native request " .. what, err) end end)
+end
+-- what = "start" | "step" | "ready" | "done": the request moved the game's way (guidance, its rewards)
+local function native_move(q, what, r)
+  local id = native_id(q)
+  if not id then return end
+  if what == "start" then native_run(q, exec("quest_start", id, "TRUE"), what)
+  elseif what == "done" then native_run(q, exec("quest_end", id, "TRUE"), what)
+  else native_run(q, exec("quest_progress_set", id, native_value(q, r)), what) end
+end
+-- (a quietly set progress: a reset, or the request brought in line with the quest's state after a load)
+local function native(q, v)
+  local id = native_id(q)
+  if not id then return end
+  native_run(q, fmt("local l = %s local h = FnvHash64.new(%q) if l:GetProgress(h) ~= %d then l:SetProgress(h, %d) end", QL, id, v, v), "progress")
 end
 local function begin_step(q, r)
   local st = step_of(q, r)
@@ -436,15 +474,17 @@ function Q:start()
   self.cache, self.tmp = r, nil
   tracked = self
   begin_step(self, r)
-  native(self, 10)
-  G.ui.notify("New quest: " .. self.def.title, 5)
+  native_move(self, "start", r)
+  G.ui.notify((native_id(self) and "Request accepted: " or "New quest: ") .. self.def.title, 5)
   emit("quest_started", self.id, self)
   if #self.def.steps == 0 then self:advance() end
 end
 local function give_rewards(q)
   local rw = q.def.rewards or {}
+  local by_game = native_id(q) ~= nil  -- (Arceus native: the entry's item_add rewards - the game's quest_end gives them)
   for _, it in ipairs(rw.items or {}) do
-    local ok, e = pcall(G.item.give, it.id, it.n or 1, ZA)
+    local ok, e = true, nil
+    if not by_game then ok, e = pcall(G.item.give, it.id, it.n or 1, ZA) end
     if not ok then report(q, "reward item", e) elseif not ZA then G.ui.notify(fmt("Got %s x%d", it.name or ("item " .. it.id), it.n or 1), 4) end
   end
   local pokes = rw.pokemon or (rw.species and {rw}) or {}
@@ -461,15 +501,18 @@ local function give_rewards(q)
   end
   if rw.money and rw.money > 0 then
     if ZA then report(q, "reward money", "Z-A: no money command found - left out")
-    else q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money))) G.ui.notify(fmt("Got %d money", floor(rw.money)), 4) end
+    else
+      q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money)))
+      G.ui.notify(fmt("Got %d money", floor(rw.money)), 4)
+    end
   end
 end
 function Q:finish()
   local r = {s = "done"}
   put(self, r)
+  native_move(self, "done", r)
   give_rewards(self)
-  native(self, 255)
-  G.ui.notify("Quest complete: " .. self.def.title, 6)
+  G.ui.notify((native_id(self) and "Request complete: " or "Quest complete: ") .. self.def.title, 6)
   emit("quest_done", self.id, self)
   if tracked == self then tracked = nil end
   for name, n in pairs(self.npcs) do  -- (the step characters go; the giver stays unless it asked to go too)
@@ -492,10 +535,12 @@ function Q:advance()
     if self.def.turn_in == false then self:finish() return end
     r.s = "ready"
     put(self, r)
+    native_move(self, "ready", r)
     G.ui.notify(self.def.title .. ": " .. self:objective(), 5)
     return
   end
   begin_step(self, r)
+  native_move(self, "step", r)
   G.ui.notify(self.def.title .. ": " .. self:objective(), 5)
 end
 function Q:talked(n)
@@ -594,7 +639,11 @@ local function tracker_draw()
   local q = tracked
   if q and show_tracker and not talk then
     local r = state(q)
+    -- (Arceus native: the game's own tracker and guidance markers show the objective and the way - ours would say it
+    -- twice; the collect spots' sparkles stay. tracker = true in the quest keeps ours too)
+    local game_shows = native_id(q) ~= nil and q.def.tracker ~= true
     if r.s == "active" or r.s == "ready" then
+     if not game_shows then
       local t, person = q:target()
       local pp = player.pos()
       local near = t and pp and r.s == "ready" and pp:dist(t) < 40  -- (handing in near the giver: their ? says it)
@@ -610,6 +659,7 @@ local function tracker_draw()
       G.draw.rect(px, py, 6 * s, ph, C.title, 3 * s)
       G.draw.text(q.def.title, px + 22 * s, py + 14 * s, {size = 28 * s, color = C.title, wrap = tw})
       G.draw.text(obj, px + 22 * s, py + 24 * s + hh, {size = 26 * s, color = C.text, wrap = tw})
+     end
       if r.s == "active" then  -- (the spots of a collect step: each one left)
         local st = step_of(q, r)
         if st and st.kind == "collect" then
@@ -688,7 +738,7 @@ local function poll()
   if p then
     for _, q in ipairs(list) do
       local r = state(q)
-      if not q.synced and tick_n > 8 then q.synced = true if q.def.native and r.s ~= "none" then native(q, r.s == "done" and 255 or 10) end end
+      if not q.synced and tick_n > 8 then q.synced = true if r.s ~= "none" then native(q, native_value(q, r)) end end
       if r.s ~= "done" or (q.giver_spec and not q.giver_spec.leave) then
         if q.giver_spec and not q.npcs[q.giver_spec.name] then npc_of(q, "giver") end
       end
@@ -813,7 +863,7 @@ A.cmd_add(A.shared, "quest", function(what, id, n)
   elseif what == "next" then q:advance()
   elseif what == "done" then q:finish()
   elseif what == "track" then tracked = q show_tracker = true
-  elseif what == "step" then local r = state(q) r.s, r.step = "active", tonumber(n) or 1 begin_step(q, r) end
+  elseif what == "step" then local r = state(q) r.s, r.step = "active", tonumber(n) or 1 begin_step(q, r) native(q, native_value(q, r)) end
   print(fmt("%s: %s, step %s - %s", q.key, state(q).s, tostring(state(q).step or "-"), q:objective()))
 end, "quest start|reset|next|done|track <id> | quest step <id> <n> | quest journal: tests")
 
