@@ -33,3 +33,6 @@ void modapi_save_committed(void);  // (services/fs.c: the game committed its sav
     .sound_playing = modsound_playing, .save_id = modapi_save_id
 // (version 8: in each game's initializer after LARECOMP_MODAPI_V6)
 #define LARECOMP_MODAPI_V8 .save_commits = modapi_save_commits, .save_path = modapi_save_path
+// (version 9: after LARECOMP_MODAPI_V8)
+int modapi_menu_up(void);  // (runtime/hle/modapi_ext.c)
+#define LARECOMP_MODAPI_V9 .menu_up = modapi_menu_up

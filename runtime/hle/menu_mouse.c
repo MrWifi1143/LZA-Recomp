@@ -143,6 +143,8 @@ static bool g_settings_up;      // the Settings screen is the one with the curso
 static _Atomic bool g_menu_up;
 static _Atomic bool g_buttons_up;  // a menu with buttons (N_cursor panes) is on screen: one the pointer clicks
 static uint64_t g_menu_seen;
+static _Atomic bool g_screen_up;  // (menu_screen_up: worked out with the menu mouse off too)
+static uint64_t g_screen_seen;
 
 static bool is_cursor(const Pane *p) {  // (Z-A: the part "L_cursor_00" / "L_cursor_box_00"...; Arceus: its own small
     // layout, moved onto the button - picture "P_cursor_00" in "N_select_00")
@@ -507,6 +509,10 @@ void menu_mouse_game_cursor(float *x, float *y) {
     int s = selected_item();
     *x = 960 + (s >= 0 ? g_items[s].cx : 0), *y = 540 - (s >= 0 ? g_items[s].cy : 0);
 }
+// A game screen over the field: a menu with a cursor drawn, or the player's camera not turning (a menu without buttons,
+// a dialogue, a cutscene, a battle) - within the last 10 frames. The mod API's menu_up (version 9: Legends Lua's
+// game.menu_up(), what the quest library's talks and marks keep off for). Any thread.
+bool menu_screen_up(void) { return atomic_load(&g_screen_up); }
 int menu_cursor_items(void) { return g_nitems; }  // (the buttons of the cursor menu on screen, last frame; 0: none - hle/fps60.c)
 bool menu_settings_up(void) { return g_settings_up && g_nitems; }  // (runtime/hle/za_options.c, the game's thread)
 bool menu_item_part(const char *prefix) {  // a button on screen is a part of that name (the game's options file)
@@ -845,8 +851,10 @@ uint64_t menu_mouse_buttons(Cpu *c) {
     if (f == last_f) return out;
     last_f = f;
     scan_menu();  // (also for the Settings screen's Controls list: menu_settings_up)
-    if (!g_on) return out = 0;
     extern uint64_t g_field_camera_frame;
+    if (g_nitems || f - g_field_camera_frame > 8) g_screen_seen = f;  // (menu_screen_up, with or without the menu mouse)
+    atomic_store(&g_screen_up, f - g_screen_seen < 10);
+    if (!g_on) return out = 0;
     if (g_nitems || f - g_field_camera_frame > 8) g_menu_seen = f;  // (or the player's camera stopped: a menu without
     bool up = f - g_menu_seen < 10;                                    // buttons, a dialogue, a cutscene)
     atomic_store(&g_menu_up, up);

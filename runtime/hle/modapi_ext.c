@@ -72,3 +72,9 @@ int modapi_save_path(char *out, int cap) {
     snprintf(out, (size_t)cap, "%s/%s", root, id);
     return (int)strlen(out);
 }
+
+// version 9: a game screen over the field (runtime/hle/menu_mouse.c)
+int modapi_menu_up(void) {
+    extern bool menu_screen_up(void);
+    return menu_screen_up() ? 1 : 0;
+}

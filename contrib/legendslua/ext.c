@@ -311,6 +311,8 @@ static struct { char path[1024]; char *data; size_t len; } g_stage[NSTAGE];
 static int g_nstage;
 static pthread_mutex_t g_stage_lock = PTHREAD_MUTEX_INITIALIZER;
 static int x_save_commits(lua_State *s) { lua_pushinteger(s, M && M->version >= 8 ? (lua_Integer)M->save_commits() : -1); return 1; }
+// version 9: a game screen over the field (a menu, a dialogue, a cutscene, a battle) - false with an older game build
+static int x_menu_up(lua_State *s) { lua_pushboolean(s, M && M->version >= 9 && M->menu_up && M->menu_up()); return 1; }
 static int x_save_path(lua_State *s) {
     char p[1100] = "";
     if (M && M->version >= 8) M->save_path(p, sizeof p);
@@ -419,7 +421,7 @@ static void ext_register(lua_State *s) {  // (into the table at the top of the s
         {"sound_load", x_sound_load}, {"sound_play", x_sound_play}, {"sound_stop", x_sound_stop}, {"sound_set", x_sound_set},
         {"sound_playing", x_sound_playing}, {"save_id", x_save_id}, {"file_read", x_file_read}, {"file_exists", x_file_exists},
         {"file_write_later", x_file_write_later}, {"save_commits", x_save_commits}, {"save_path", x_save_path},
-        {"file_stage", x_file_stage}, {"file_staged", x_file_staged}, {"stage_commit", x_stage_commit}, {NULL, NULL}};
+        {"menu_up", x_menu_up}, {"file_stage", x_file_stage}, {"file_staged", x_file_staged}, {"stage_commit", x_stage_commit}, {NULL, NULL}};
     luaL_setfuncs(s, r, 0);
     lua_pushstring(s, A->data_root()), lua_setfield(s, -2, "data_root");
 }
