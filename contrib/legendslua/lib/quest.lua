@@ -21,6 +21,9 @@ local tracked             -- (the quest the tracker shows)
 local show_tracker = true
 local draw_id, poll_id, talk_tick_id
 local function every(sec, fn) return G.timer.every(sec, fn) end
+-- a game screen over the field (the map, the bag, a dialogue, a cutscene, a battle: game.menu_up, mod API 9): the
+-- characters' talks, the marks and the tracker keep off while one is up (an older game build: never)
+local function menu_up() local f = G.game.menu_up return f ~= nil and f() == true end
 
 local C = {panel = 0x101420d8, edge = 0xeec25499, title = 0xeec254ff, text = 0xeef0f5ff, dim = 0xaab1c3ff,
            mark = 0xeec254ff, mark_dark = 0x1a1d27ff, done = 0x6fd27aff, spot = 0x7fd8ffff}
@@ -306,8 +309,16 @@ K.item = {
   talk = function(q, st, r, n)
     if not target_is(q, st, n) then return false end
     n:face_player()
-    if ZA then  -- (Z-A: no reader of the bag's counts found - the step can't check; it takes the player's word)
-      say(q, n, st.lines, function() q:advance() end)
+    if ZA then  -- (Z-A: the bag's count from the runtime - game.work("item:<id>"); an older runtime: the player's word)
+      local key = "item:" .. floor(tonumber(st.item) or 0)
+      local ok, have = pcall(G.game.work, key)
+      if not ok or have == nil then say(q, n, st.lines, function() q:advance() end) return true end
+      if have >= (st.count or 1) then
+        if st.take ~= false then pcall(G.game.work, key, have - (st.count or 1)) end
+        say(q, n, st.lines, function() q:advance() end)
+      else
+        say(q, n, st.missing or fmt("You have %d. Bring me %d.", have, st.count or 1))
+      end
       return true
     end
     busy = true
@@ -417,32 +428,42 @@ function Q:available()
   end
   return true
 end
--- ---- Arceus: the game's own request (Legends Studio's Quest Builder makes it: native = {id = "sub_901", events = true,
--- rewards = true}, or the older native = "sub_901") - Missions & Requests, the field HUD's tracker, the map / field
--- guidance markers, the rewards box and the "Request N" / COMPLETE banners are the game's. Its stages are 1 offered,
--- 10 * step, 10 * (steps + 1) handed back, 255 done (Studio's formats/questnative.h makes one per step). Moved with the
--- game's own trigger actions (AppCommand.ExecuteEventCommand in the field script): quest_progress_set for the steps;
--- with events = true the start and the end are the request's own events (ev_lzq_<id>_start / _end, run with
--- call_event): the banner, then quest_start TRUE (10, guidance on) / quest_end TRUE (255, the rewards given) - the
--- library waits for the progress to show it (banner_poll); without them quest_start / quest_end directly. The game
--- gives the items (item_add rows); rewards = true: the money too (a money_add row) and each Pokémon is a poke_add preset
--- of the mod's (pokemon[i].preset) the library adds with the game's poke_add; else the library gives the Pokémon and
--- the money. (Z-A: none of this - its own native design.)
-local function native_id(q)
-  if ZA then return nil end
-  local n = q.def.native
-  if type(n) == "table" then return n.id end
-  return n
+-- ---- native: the quest is one of the game's own too - an entry Legends Studio's Quest Builder makes in the game's own
+-- list (docs/quests.md). One shape in both games:
+--   native = {id = "<the entry>", work = "<Z-A: its save work>", events = true, rewards = true, tracker = false}
+-- Its progress is the game's in both: 1 offered / not taken, 10 * step, 10 * (steps + 1) handed back, 255 done (Studio
+-- makes one stage / goal per step). tracker = true: the overlay's tracker panel too (the game's list says the goal).
+-- Older forms still work: Arceus native = "sub_901" (no events, no rewards), tracker = true beside native.
+-- * Arceus (id "sub_9NN", a request of Missions & Requests): the field HUD's tracker, the map / field guidance markers,
+--   the rewards box and the "Request N" / COMPLETE banners are the game's. Moved with the game's own trigger actions
+--   (AppCommand.ExecuteEventCommand in the field script): quest_progress_set for the steps; with events = true the start
+--   and the end are the request's own events (ev_lzq_<id>_start / _end, run with call_event): the banner, then
+--   quest_start TRUE (10, guidance on) / quest_end TRUE (255, the rewards given) - the library waits for the progress to
+--   show it (banner_poll); without them quest_start / quest_end directly. The game gives the items (item_add rows);
+--   rewards = true: the money too (a money_add row) and each Pokémon is a poke_add preset of the mod's
+--   (pokemon[i].preset) the library adds with the game's poke_add; else the library gives the Pokémon and the money.
+-- * Z-A (id "sub_02NN", a side mission of ik_event/bin/quest/sub_quest.bin, Map > X > Side; work: one of the spare
+--   SYS_WORK_QUEST_nnn the save has): its progress is that work of the save (not taken: the game's 1, listed from 10 on),
+--   kept to the quest's state a few times a second. The game's SIDE MISSION / COMPLETE banners when it is taken and done
+--   (events = false: the library's notices instead); the library gives the rewards (rewards is Arceus' only).
+local function native_norm(d)  -- (the quest's native table in the one shape; nil: not a native quest in this game)
+  local n = d.native
+  if type(n) == "string" then n = {id = n} end
+  if type(n) ~= "table" or type(n.id) ~= "string" or n.id == "" then return nil end
+  if ZA and type(n.work) ~= "string" then return nil end  -- (Z-A: the save work is where its progress lives)
+  return {id = n.id, work = n.work, tracker = n.tracker == true or d.tracker == true,
+          events = ZA and n.events ~= false or (not ZA and n.events == true), rewards = not ZA and n.rewards == true}
 end
-local function native_flag(q, k) return not ZA and type(q.def.native) == "table" and q.def.native[k] == true end
-local function native_value(q, r)  -- (the stage the request shows for where the quest is)
+local function native_id(q) return q.nat and q.nat.id end
+local function native_flag(q, k) return q.nat ~= nil and q.nat[k] == true end
+local function native_value(q, r)  -- (the stage the entry shows for where the quest is)
   if r.s == "done" then return 255 elseif r.s == "ready" then return 10 * (#q.def.steps + 1)
   elseif r.s == "active" then return 10 * (r.step or 1) end
   return 1
 end
 local QL = "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList()"
 local EXEC = "AppCommand.ExecuteEventCommand(FnvHash64.new(%q), FnvHash64.new(\"\"), %s)"
-local function exec(kind, ...)  -- (one of the game's trigger actions, its arguments strings)
+local function exec(kind, ...)  -- (Arceus: one of the game's trigger actions, its arguments strings)
   local a = {}
   for i, v in ipairs({...}) do a[i] = fmt("%q", tostring(v)) end
   return fmt(EXEC, kind, table.concat(a, ", "))
@@ -450,24 +471,50 @@ end
 local function native_run(q, code, what)
   q.env.game.script(code, function(_, err) if err then report(q, "native request " .. what, err) end end)
 end
--- what = "start" | "step" | "ready" | "done": the request moved the game's way (guidance, its rewards)
--- the banners: one at a time, once no talk or window is up; meanwhile the quest's characters' Talk prompts are off and
--- talks wait (the A that closes a banner must not start one); done when the request's progress shows the event's
--- quest_start / quest_end ran (or after 2 minutes: that action run directly)
+local function za_sync(q)  -- (Z-A: the save's work follows the quest's state; written only when it differs)
+  local n = q.nat
+  if not (ZA and n) then return end
+  local r = state(q)
+  local want = r.s ~= "none" and native_value(q, r) or nil
+  local ok, have = pcall(G.game.work, n.work)
+  if want == nil then  -- (not taken: listed only from 10 on - a reset puts back the game's 1)
+    if not (ok and have and have >= 10) then return end
+    want = 1
+  end
+  if ok and have == want then return end
+  local ok2, e = pcall(G.game.work, n.work, want)
+  if not ok2 then report(q, "native work", e) end
+end
+-- the banners: one at a time, once no talk, window or game menu is up. Arceus: meanwhile the quest's characters' Talk
+-- prompts are off and talks wait (the A that closes a banner must not start one); done when the request's progress shows
+-- the event's quest_start / quest_end ran (or after 2 minutes: that action run directly). Z-A: game.run waits in the
+-- banner (A closes it)
 local banners = {}
+local ZA_BANNER = {start = "Commands.S69260EC87FF78C7B(%q)", done = "Commands.S4F4B59D57D004AC8(%q)"}
 local function prompts(q, on) for _, n in pairs(q.npcs) do if n.valid and n:valid() then n.talk = (not on) and false or nil end end end
 local function banner_poll()
   local b = banners[1]
   if not b then return end
   local t = now()
   if not b.sent then
-    if busy or talk or t < busy_until then return end
+    if busy or talk or t < busy_until or menu_up() then return end
     b.sent, b.t0 = t, t
     busy = true
+    if b.za then
+      local function fin()
+        table.remove(banners, 1)
+        busy = false
+        busy_until = now() + 0.5
+        if b.after then safe(b.q, "after the banner", b.after) end
+      end
+      if not b.q.env.game.run(fmt(ZA_BANNER[b.za], b.q.nat.id), function() fin() end) then fin() end
+      return
+    end
     prompts(b.q, false)
     native_run(b.q, b.code, "banner")
     return
   end
+  if b.za then return end
   local function finish_(fallback)
     table.remove(banners, 1)
     if fallback then native_run(b.q, fallback, "banner fallback") end
@@ -484,21 +531,30 @@ local function banner_poll()
     if (tonumber(res) or 0) >= b.want then finish_() end
   end)
 end
+-- what = "start" | "step" | "ready" | "done": the entry moved the game's way (Arceus: guidance, its rewards); after(): once
+-- the banner is closed (and the game gave its rewards), at once without one
 local function native_move(q, what, r, after)
   local id = native_id(q)
   if not id then if after then after() end return end
+  local ends = what == "start" or what == "done"
+  if ZA then
+    za_sync(q)
+    if ends and q.nat.events then banners[#banners + 1] = {q = q, za = what, after = after}
+    elseif after then after() end
+    return
+  end
   local kind = what == "start" and "quest_start" or what == "done" and "quest_end"
-  if kind and native_flag(q, "events") then
+  if ends and native_flag(q, "events") then
     banners[#banners + 1] = {q = q, code = exec("call_event", "Ev_lzq_" .. id .. (what == "start" and "_start" or "_end")),
                              want = what == "start" and 10 or 255, fallback = exec(kind, id, "TRUE"), after = after}
-  elseif kind then native_run(q, exec(kind, id, "TRUE"), what) if after then after() end
+  elseif ends then native_run(q, exec(kind, id, "TRUE"), what) if after then after() end
   else native_run(q, exec("quest_progress_set", id, native_value(q, r)), what) end
 end
--- (a quietly set progress: a reset, or the request brought in line with the quest's state after a load)
+-- (a quietly set progress: a reset, or the entry brought in line with the quest's state after a load)
 local function native(q, v)
-  local id = native_id(q)
-  if not id then return end
-  native_run(q, fmt("local l = %s local h = FnvHash64.new(%q) if l:GetProgress(h) ~= %d then l:SetProgress(h, %d) end", QL, id, v, v), "progress")
+  if not native_id(q) then return end
+  if ZA then za_sync(q) return end
+  native_run(q, fmt("local l = %s local h = FnvHash64.new(%q) if l:GetProgress(h) ~= %d then l:SetProgress(h, %d) end", QL, native_id(q), v, v), "progress")
 end
 local function begin_step(q, r)
   local st = step_of(q, r)
@@ -515,16 +571,18 @@ function Q:start()
   tracked = self
   begin_step(self, r)
   native_move(self, "start", r)
-  if not native_flag(self, "events") then G.ui.notify((native_id(self) and "Request accepted: " or "New quest: ") .. self.def.title, 5) end
+  if not native_flag(self, "events") then
+    G.ui.notify((native_id(self) and (ZA and "Side mission accepted: " or "Request accepted: ") or "New quest: ") .. self.def.title, 5)
+  end
   emit("quest_started", self.id, self)
   if #self.def.steps == 0 then self:advance() end
 end
 local function give_rewards(q)
   local rw = q.def.rewards or {}
-  local native_ = native_id(q) ~= nil           -- (Arceus native: the items are the request's item_add rewards)
+  local native_ = not ZA and native_id(q) ~= nil   -- (Arceus native: the items are the request's item_add rewards)
   local all = native_ and native_flag(q, "rewards")  -- (and the Pokémon and the money its poke_add / money_add ones)
-  local banner = native_flag(q, "events")      -- (the COMPLETE banner lists the items)
-  for _, it in ipairs(rw.items or {}) do
+  local banner = native_flag(q, "events")          -- (the COMPLETE banner lists the items)
+  for _, it in ipairs(rw.items or {}) do  -- (Z-A: the game's own "You obtained..." window)
     local ok, e = true, nil
     if not native_ then ok, e = pcall(G.item.give, it.id, it.n or 1, ZA) end
     if not ok then report(q, "reward item", e) elseif not ZA and not banner then G.ui.notify(fmt("Got %s x%d", it.name or ("item " .. it.id), it.n or 1), 4) end
@@ -548,7 +606,10 @@ local function give_rewards(q)
     pcall(G.party.refresh, function() give(5) end)
   end
   if rw.money and rw.money > 0 then
-    if ZA then report(q, "reward money", "Z-A: no money command found - left out")
+    if ZA then  -- (Z-A: the player's money in place - game.work("money"), the runtime's; no game command adds it)
+      local ok, m = pcall(G.game.work, "money")
+      if ok and m then pcall(G.game.work, "money", m + floor(rw.money)) G.ui.notify(fmt("Got %d money", floor(rw.money)), 4)
+      else report(q, "reward money", "Z-A: this runtime has no money value (game.work \"money\")") end
     else
       if not all then q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money))) end
       G.ui.notify(fmt("Got %d money", floor(rw.money)), 4)
@@ -561,7 +622,9 @@ function Q:finish()
   local q = self
   native_move(self, "done", r, function()  -- (with the banner: once it's closed and the game gave its rewards)
     give_rewards(q)
-    if not native_flag(q, "events") then G.ui.notify((native_id(q) and "Request complete: " or "Quest complete: ") .. q.def.title, 6) end
+    if not native_flag(q, "events") then
+      G.ui.notify((native_id(q) and (ZA and "Side mission complete: " or "Request complete: ") or "Quest complete: ") .. q.def.title, 6)
+    end
   end)
   emit("quest_done", self.id, self)
   if tracked == self then tracked = nil end
@@ -594,7 +657,7 @@ function Q:advance()
   G.ui.notify(self.def.title .. ": " .. self:objective(), 5)
 end
 function Q:talked(n)
-  if busy or talk or now() < busy_until then return end
+  if busy or talk or now() < busy_until or menu_up() then return end
   local r = state(self)
   local giver = self.giver_spec and n.name == self.giver_spec.name
   if r.s == "active" then
@@ -634,7 +697,7 @@ function Q:offer()
     local parts = {}
     for _, it in ipairs(rw.items or {}) do parts[#parts + 1] = fmt("%s x%d", it.name or ("item " .. it.id), it.n or 1) end
     for _, p in ipairs(rw.pokemon or {}) do parts[#parts + 1] = p.name or ("Pokémon #" .. p.species) end
-    if rw.money and rw.money > 0 and not ZA then parts[#parts + 1] = fmt("%d money", rw.money) end
+    if rw.money and rw.money > 0 then parts[#parts + 1] = fmt("%d money", rw.money) end
     if #parts > 0 then w:label("Reward: " .. table.concat(parts, ", ")) end
     w:separator()
     w:button("Accept", function()
@@ -675,6 +738,7 @@ end
 local function tracker_draw()
   local x, y, w, h = G.draw.box()
   local s = G.draw.scale()
+  if menu_up() then talk_draw(x, y, w, h, s) return end  -- (a game menu / dialogue / cutscene over the field: no marks)
   -- the givers' marks: ! a quest to take, ? one to hand in
   for _, q in ipairs(list) do
     local r = state(q)
@@ -689,27 +753,33 @@ local function tracker_draw()
   local q = tracked
   if q and show_tracker and not talk then
     local r = state(q)
-    -- (Arceus native: the game's own tracker and guidance markers show the objective and the way - ours would say it
-    -- twice; the collect spots' sparkles stay. tracker = true in the quest keeps ours too)
-    local game_shows = native_id(q) ~= nil and q.def.tracker ~= true
+    -- a native quest: the game's list (and Arceus' field tracker) says the goal - no panel of ours unless native.tracker.
+    -- The diamond: Arceus' guidance markers show the way (Studio puts one per stage); Z-A's guidance points only at
+    -- objects of the game's own placement data, and the quest's characters and places aren't any - it stays there.
+    -- The collect spots' sparkles stay in both (the game marks only the first spot)
+    local n = q.nat
+    local panel = not n or n.tracker
+    local diamond = not n or n.tracker or ZA
     if r.s == "active" or r.s == "ready" then
-     if not game_shows then
-      local t, person = q:target()
-      local pp = player.pos()
-      local near = t and pp and r.s == "ready" and pp:dist(t) < 40  -- (handing in near the giver: their ? says it)
-      if t and not near then marker(t + vec(0, person and (ZA and 2.15 or 2.1) or 1.0, 0), nil, C.mark, s, x, y, w, h) end
-      local pw = 400 * s
-      local px, py = x + w - pw - 36 * s, y + 250 * s
-      local obj = q:objective()
-      local tw = pw - 36 * s
-      local _, th = G.draw.text_size(obj, 26 * s, tw)
-      local _, hh = G.draw.text_size(q.def.title, 28 * s, tw)
-      local ph = 30 * s + hh + 10 * s + th + 20 * s
-      G.draw.rect(px, py, pw, ph, C.panel, 14 * s)
-      G.draw.rect(px, py, 6 * s, ph, C.title, 3 * s)
-      G.draw.text(q.def.title, px + 22 * s, py + 14 * s, {size = 28 * s, color = C.title, wrap = tw})
-      G.draw.text(obj, px + 22 * s, py + 24 * s + hh, {size = 26 * s, color = C.text, wrap = tw})
-     end
+      if diamond then
+        local t, person = q:target()
+        local pp = player.pos()
+        local near = t and pp and r.s == "ready" and pp:dist(t) < 40  -- (handing in near the giver: their ? says it)
+        if t and not near then marker(t + vec(0, person and (ZA and 2.15 or 2.1) or 1.0, 0), nil, C.mark, s, x, y, w, h) end
+      end
+      if panel then
+        local pw = 400 * s
+        local px, py = x + w - pw - 36 * s, y + 250 * s
+        local obj = q:objective()
+        local tw = pw - 36 * s
+        local _, th = G.draw.text_size(obj, 26 * s, tw)
+        local _, hh = G.draw.text_size(q.def.title, 28 * s, tw)
+        local ph = 30 * s + hh + 10 * s + th + 20 * s
+        G.draw.rect(px, py, pw, ph, C.panel, 14 * s)
+        G.draw.rect(px, py, 6 * s, ph, C.title, 3 * s)
+        G.draw.text(q.def.title, px + 22 * s, py + 14 * s, {size = 28 * s, color = C.title, wrap = tw})
+        G.draw.text(obj, px + 22 * s, py + 24 * s + hh, {size = 26 * s, color = C.text, wrap = tw})
+      end
       if r.s == "active" then  -- (the spots of a collect step: each one left)
         local st = step_of(q, r)
         if st and st.kind == "collect" then
@@ -790,6 +860,7 @@ local function poll()
     for _, q in ipairs(list) do
       local r = state(q)
       if not q.synced and tick_n > 8 then q.synced = true if r.s ~= "none" then native(q, native_value(q, r)) end end
+      if ZA and q.nat and tick_n % 20 == 9 then za_sync(q) end  -- (Z-A: the save's work kept to the quest's state - a reload, a save loaded)
       if r.s ~= "done" or (q.giver_spec and not q.giver_spec.leave) then
         if q.giver_spec and not q.npcs[q.giver_spec.name] then npc_of(q, "giver") end
       end
@@ -832,6 +903,10 @@ local function define(mod, env, storage, d)
   local key = mod.name .. "/" .. d.id
   if by_key[key] then error("quest.define: \"" .. d.id .. "\" is defined twice in this mod", 2) end
   local q = setmetatable({id = d.id, key = key, def = d, mod = mod, env = env, storage = storage, npcs = {}, npc_specs = {}}, Q)
+  q.nat = native_norm(d)
+  if d.native and not q.nat then  -- (left out: a quest of the overlay only)
+    rt.log(fmt("[lua] quest %s: native isn't this game's form (Z-A {id, work}, Arceus {id} or \"sub_9NN\") - the overlay's quest only", d.id))
+  end
   if d.giver then
     if type(d.giver) == "string" then q.giver_spec = {name = d.giver, existing = true}
     else q.giver_spec = d.giver q.giver_spec.name = q.giver_spec.name or "Client" end
