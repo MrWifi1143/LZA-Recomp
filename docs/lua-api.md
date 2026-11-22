@@ -1007,7 +1007,8 @@ progress the game's - 1 offered / not taken, 10 x step, 10 x (steps + 1) to hand
 banners when it is taken and done (`events`). `id` the entry, `work` (Z-A) the save work its progress lives in,
 `rewards` (Arceus) the game gives the Pokémon and the money too, `tracker` the overlay's panel kept, `guide`
 the progress values whose stage the game's own guidance marks (Studio puts a marker zone at each stage's place and
-lists them): the overlay's diamond is left out there (Arceus without the list: every stage; Z-A: none). Per game:
+lists them): on Arceus the overlay's diamond is left out there (without the list: every stage); on Z-A the game marks
+them on the map and the minimap only, so the diamond stays. Per game:
 
 **Z-A: native side missions** (`native = {id, work}`, written by Studio's Quest Builder - "Also list it in the game's
 side missions"): the quest has an entry of its own in the game's side mission list (`ik_event/bin/quest/sub_quest.bin`,
@@ -1021,7 +1022,9 @@ left out (the game's list says the goal; `native.tracker = true` keeps it). The 
 objects of its placement data, so Studio places a trigger-less zone `pos_lzq_<NNN>_<progress>` at each stage's place
 (a go step's spot, a collect step's first, a character the quest makes, the giver for the hand-in) in
 `placement_data_0.trscn` and points the stage's marker at it (a step's own Map marker - `npc_...`, `pos_...`, `mj_...` -
-wins); those stages are `native.guide` and the overlay's diamond is left out there. The work is kept to the quest's state a few times a second, so a quest reset or a save loaded puts the list
+wins); those stages are `native.guide`. With the guidance on (Map > X > Side, A) the game's marker leads there on the map
+and the minimap; the field shows no marker for these zones (two zone shapes tried, 2026-11-22), so the overlay's diamond
+stays in the field. The work is kept to the quest's state a few times a second, so a quest reset or a save loaded puts the list
 right. Two mods' side missions are merged by the runtime at load (`runtime/modmerge.c`): each keeps its entry and texts.
 
 **In the game**
