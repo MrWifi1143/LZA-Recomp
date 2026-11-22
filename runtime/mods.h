@@ -10,6 +10,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,12 @@ int mod_texpack_dirs(char dirs[][160], int max);
 int mod_lua_dirs(char dirs[][256], int max);
 // path: a RomFS path ("bin/message/English/..."). True with the host file when a mod replaces it (the first that has it).
 bool mod_romfs_override(const char *path, char *out, size_t cap);
+// Two or more mods with the same file, merged instead of the first one winning (runtime/modmerge.c): quest lists
+// (ik_event/bin/quest/*_quest.bin: by quest id), message files (ik_message/**.dat + .tbl: by label) and the pack
+// index (arc/data.trpfd: each mod's loose files out). True with the merged bytes (kept until
+// mod_romfs_merged_reset); false: not such a file, or only one mod has it - mod_romfs_override's copy then.
+bool mod_romfs_merged(const char *path, const uint8_t **data, uint64_t *size);
+void mod_romfs_merged_reset(void);
 // The language whose texts a mod replaces (its romfs/bin/message/<language>/), as a language code ("en-US"), or NULL
 // (none, or several).
 const char *mod_language(const char *name);
