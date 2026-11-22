@@ -38,6 +38,7 @@ uint64_t game_title_id(void);
 
 #define MAX_PLUGINS 8
 static LarecompPluginHooks g_hooks[MAX_PLUGINS];
+static LarecompSceneDrawFn g_scene[MAX_PLUGINS];  // (each one's larecomp_plugin_scene_draw, optional: plugin.h)
 static int g_n;
 static void *g_handles[MAX_PLUGINS];
 
@@ -143,6 +144,7 @@ static const LarecompPluginApi g_api = {
 };
 
 volatile int g_plugins_cbuf;
+volatile int g_plugins_scene;
 
 static void load_one(const char *path) {
     if (g_n == MAX_PLUGINS) return;
@@ -154,6 +156,8 @@ static void load_one(const char *path) {
     int r = init(&g_api, &hk);
     if (r) { LOG("[plugin] %s stays out (%d)\n", path, r); dl_close(h); return; }
     g_handles[g_n] = h;
+    g_scene[g_n] = (LarecompSceneDrawFn)dl_sym(h, "larecomp_plugin_scene_draw");
+    if (g_scene[g_n]) g_plugins_scene = 1;
     g_hooks[g_n++] = hk;
     if (hk.cbuf_bound) g_plugins_cbuf = 1;
     // (the mod API - npc / player / ui for scripts, runtime/modapi.h: to a plugin that asks for it)
@@ -343,6 +347,11 @@ void plugins_frame_submitted(void) {
 void plugins_cbuf_bound(int stage, uint64_t addr, uint32_t size) {
     for (int i = 0; i < g_n; i++)
         if (g_hooks[i].cbuf_bound) g_hooks[i].cbuf_bound(stage, addr, size);
+}
+
+void plugins_scene_draw(const LarecompSceneDraw *s) {
+    for (int i = 0; i < g_n; i++)
+        if (g_scene[i]) g_scene[i](s);
 }
 
 void plugins_game_start(void) {

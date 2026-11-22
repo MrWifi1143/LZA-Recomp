@@ -5231,6 +5231,66 @@ static void ui_extend_edges(VkCommandBuffer cb, int sides, const float img_x[2],
     }
 }
 
+// ---- Plugins drawing into the scene (plugin.h larecomp_plugin_scene_draw): called once a frame - and once more for a
+// stereo frame's eye 1 run - before the first draw of the interface into a presented image, else at the present
+// (vk_scene_draw_final). The scene's depth: the depth target most of the frame's depth-tested draws with a color target
+// of the same size went to (at least half the presented image's size: not a shadow map, not a reduced copy).
+// LARECOMP_SCENE_LOG=1: each call logged for the first frames (where, the images).
+static struct { NvnTexture *t; uint32_t n; } sd_cand[4];
+static bool sd_done;
+static int sd_log = -1;
+static void sd_begin(void) { memset(sd_cand, 0, sizeof sd_cand); sd_done = false; }
+static void sd_count(NvnTexture *d) {
+    int k = 0, low = 0;
+    while (k < 4 && sd_cand[k].t && sd_cand[k].t != d) k++;
+    if (k == 4) {  // (the table full: the one with fewest draws gives way)
+        for (int i = 1; i < 4; i++) if (sd_cand[i].n < sd_cand[low].n) low = i;
+        k = low, sd_cand[k].t = d, sd_cand[k].n = 0;
+    }
+    sd_cand[k].t = d, sd_cand[k].n++;
+}
+static void sd_call(TexBackend *cb_, const char *where) {
+    if (sd_done || (ip_replaying && !st_on())) return;  // (frame interpolation's in-between image: not a frame of its own)
+    sd_done = true;
+    if (!cb_ || !cb_->image || !(cb_->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || cb_->samples > 1) return;
+    int best = -1;
+    for (int i = 0; i < 4; i++) if (sd_cand[i].t && (best < 0 || sd_cand[i].n > sd_cand[best].n)) best = i;
+    TexBackend *db = best >= 0 ? sd_cand[best].t->backend : NULL;
+    if (db && (!db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->samples > 1)) db = NULL;
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkComponentMapping id = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                             VK_COMPONENT_SWIZZLE_IDENTITY};
+    LarecompSceneDraw s = {.size = sizeof s, .eye = ip_replaying ? 1 : 0, .present = renderer_present_count(), .cb = cb,
+                           .color = cb_->image, .color_format = cb_->format, .color_w = cb_->width, .color_h = cb_->height,
+                           .depth_minus_one = nvn_depth_mode() == 0, .origin_lower_left = nvn_window_origin() == 0};
+    s.color_view = vk_image_view(cb_, VK_IMAGE_VIEW_TYPE_2D, cb_->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (db) {
+        s.depth = db->image, s.depth_format = db->format, s.depth_w = db->width, s.depth_h = db->height;
+        s.depth_view = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+        if (!s.depth_view) s.depth = VK_NULL_HANDLE;
+    }
+    if (sd_log < 0) sd_log = ENV("LARECOMP_SCENE_LOG") && atoi(ENV("LARECOMP_SCENE_LOG")) ? 1 : 0;
+    static unsigned nlog;
+    if (sd_log && (nlog++ < 40 || nlog % 600 == 0))  // (the first ones, then every 600th)
+        LOG("[scene] present %llu eye %d at %s: color %ux%u fmt %d, depth %ux%u fmt %d usage %#x (%u draws; %d candidates)\n",
+            (unsigned long long)s.present, s.eye, where, s.color_w, s.color_h, (int)s.color_format, s.depth_w, s.depth_h,
+            (int)s.depth_format, db ? (unsigned)db->usage : 0, best >= 0 ? sd_cand[best].n : 0,
+            (sd_cand[0].t != NULL) + (sd_cand[1].t != NULL) + (sd_cand[2].t != NULL) + (sd_cand[3].t != NULL));
+    if (s.color_view) plugins_scene_draw(&s);
+    vk_full_barrier(cb);
+    dyn_defaults(cb);  // (what the plugin set: draw_'s state cache starts over)
+    st.rt_dirty = true;
+}
+// (device.c backend_present, before the plugins get the frame; vk_stereo_render after eye 1's run): a frame with no
+// interface - the call now, on the presented image; then the next frame's counting begins
+void vk_scene_draw_final(TexBackend *b) {
+    if (!g_plugins_scene) return;
+    sd_call(b, "present");
+    sd_begin();
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     int ui_ext = 0;  // (an interface pane ending at the box's left (1) / right (2) edge: continued to the image's - below)
@@ -5369,6 +5429,20 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+    if (g_plugins_scene) {  // (plugins drawing into the scene: the scene's depth counted; the interface's first draw - their call)
+        NvnTexture *c0 = st.rt.ncolor ? st.rt.color[0] : NULL, *d = st.rt.depth;
+        if (d && st.ds[0] && c0 && c0->width == d->width && c0->height == d->height && d->width * 2 >= st_pres_w && d->height * 2 >= st_pres_h)
+            sd_count(d);
+        else if (!sd_done && c0 && !(d && st.ds[0]) && (st.color_state[0] & 1) && st.program->stages[1].code_addr &&
+                 renderer_texture_presented(c0)) {
+            bool reads = false;  // (a rendered image half the target's size or more read: a composite, a post pass)
+            for (int i = 0; i < pr->fi->ntex && i < 64 && !reads; i++) {
+                NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+                reads = t && t->backend && ((TexBackend *)t->backend)->gpu_owned && t->width * 2 >= c0->width && t->height * 2 >= c0->height;
+            }
+            if (!reads) sd_call(vk_tex(c0, true), "interface");
+        }
+    }
     if (pr->gd_iso) vk_end_pass(), hz_all = true;  // (on the GPU at the last crash: alone, gpudiag.c)
     begin_pass();
     hz_draw(pr, true);
@@ -7718,12 +7792,14 @@ bool vk_stereo_render(TexBackend *b) {
         st.rt_dirty = true;
         ip_replaying = true;
         ip_occ_reset();
+        sd_begin();  // (plugins drawing into the scene: eye 1's call - its own counting)
         uint64_t d0 = g_draws_total;
         for (int i = 0; i < cur->nlists; i++) {
             exec_list(cur->lists[i], 0);
             if (g_draws_total - d0 >= 2000) vk_end_pass(), renderer_submit(), d0 = g_draws_total;
         }
         vk_end_pass();
+        vk_scene_draw_final(b);  // (eye 1 had no interface draw: now)
         ip_replaying = false;
         st = end;
         st.rt_dirty = true;

@@ -109,6 +109,40 @@ typedef struct {
 
 typedef int (*LarecompPluginInitFn)(const LarecompPluginApi *api, LarecompPluginHooks *hooks);
 
+// ---- Drawing into the scene: an optional export, outside the structs above (no ABI number: a runtime without it never
+// calls it, a plugin without it is never asked - old plugins and old runtimes are unaffected). A plugin may export
+//     void larecomp_plugin_scene_draw(const LarecompSceneDraw *s);
+// to draw 3D things of its own into the game's picture, tested against the scene's depth: called on the render thread
+// once for each frame drawn (with stereo on, api.set_stereo: once more in the frame's second run, eye 1) where the game's
+// 3D scene is finished - its opaque and transparent passes and the full-screen passes after them (lighting, tone
+// mapping) - and its interface isn't drawn yet: just before the first interface draw into the image that is presented
+// (blended, no depth test, no screen-sized image read), or, in a frame without one, just before the present (then the
+// interface, if any, is under what the plugin draws). Whether it was called for a frame tells a plugin whether it can
+// draw there (a runtime without it: never). s and its views are valid during the call only.
+typedef struct {
+    uint32_t size;      // sizeof (LarecompSceneDraw) as the runtime has it: fields added later lie past an older one's
+    int eye;            // 0, or 1: a stereo frame's second run (hooks.frame_eye's eye 1 shows it)
+    uint64_t present;   // api.present_count() while this frame is drawn (it is presented as present + 1)
+    // recording, outside any rendering; left so. What the plugin binds or sets there is the runtime's to set again.
+    VkCommandBuffer cb;
+    // the image the interface goes into - the scene as shown: GENERAL layout (keep it), its contents this frame's
+    VkImage color;
+    VkImageView color_view;  // (2D, its own format, color aspect: a color attachment)
+    VkFormat color_format;
+    uint32_t color_w, color_h;
+    // the scene's depth: the depth target most of the frame's depth-tested draws with a color target went to (its own
+    // size, at least half the presented image's): GENERAL layout, written no more. VK_NULL_HANDLE: none this frame.
+    // The game's own values: Legends Z-A's are reversed (near 1, far 0) through its projection (as its per-view constant
+    // buffers have it), clip depth 0..1 (depth_minus_one: the game's clip space ran -1..1 and was mapped to 0..1).
+    VkImage depth;
+    VkImageView depth_view;  // (2D, its depth aspect alone: sampled, or a depth attachment - read only)
+    VkFormat depth_format;
+    uint32_t depth_w, depth_h;
+    int depth_minus_one;
+    int origin_lower_left;   // (as api.image_origin_lower_left: both images stored bottom row first)
+} LarecompSceneDraw;
+typedef void (*LarecompSceneDrawFn)(const LarecompSceneDraw *s);
+
 // ---- runtime side (runtime/plugin.c)
 void plugins_load(void);
 int plugins_files(char (*names)[64], int max);       // plugins/'s files, on or off (the start screen's list)
@@ -129,6 +163,8 @@ extern volatile int g_plugin_stereo;  // api.set_stereo (the renderer: nvn/vulka
 extern volatile float g_plugin_overlay_px;  // api.set_overlay_parallax (exec.c draw_)
 void plugins_game_frame(uint64_t frame);
 void plugins_game_start(void);
+extern volatile int g_plugins_scene;  // some plugin exports larecomp_plugin_scene_draw (nvn/vulkan/exec.c calls it)
+void plugins_scene_draw(const LarecompSceneDraw *s);
 void plugins_shutdown(void);
 extern volatile int g_plugins_cbuf;  // some plugin wants cbuf_bound
 void plugins_cbuf_bound(int stage, uint64_t addr, uint32_t size);
