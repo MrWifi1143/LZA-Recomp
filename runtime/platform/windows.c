@@ -242,6 +242,11 @@ void plat_fatal_notice(void) {
                 size_t l = strlen(text);
                 snprintf(text + l, sizeof text - l, "\n\nThe graphics card stopped (a GPU crash). Please report it with the "
                          "file below and where it happened; updating the graphics driver may help.");
+                extern bool g_vk_rtx50_fix_offer;  // (nvn/vulkan/device.c: an RTX 50 card with the fix off)
+                if (g_vk_rtx50_fix_offer) {
+                    l = strlen(text);
+                    snprintf(text + l, sizeof text - l, "\n\nRTX 50 card: try \"RTX 50 crash fix\" on the start screen (Options).");
+                }
             } else if (strstr(line, "failed: -2 ") || strstr(line, "failed: -1 ") || strstr(line, ": -2 (") || strstr(line, ": -1 (")) {
                 // (VK_ERROR_OUT_OF_DEVICE_MEMORY / OUT_OF_HOST_MEMORY: the driver works, memory ran out)
                 size_t l = strlen(text);

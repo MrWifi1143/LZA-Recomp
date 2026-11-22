@@ -49,6 +49,8 @@ typedef struct {
                          // start screen and the game's Settings; off: 60 at most
     bool menu_pointer;   // (experimental, only with experimental on) the new menu mouse pointer: ours drawn in the game's
                          // menus, the window keeps the mouse, menu keys of their own (runtime/hle/menu_mouse_pick.c); off
+    bool rtx50_fix;      // NVIDIA RTX 50 (Blackwell) only, offered on the start screen: the game's shaders without break
+                         // (g_maxwell_no_break, device.c) - their drivers lose the device on some; a bit slower. Off by default
     bool dpad_move;      // the d-pad (and arrow keys) move the player like the stick
     bool render_thread;  // the backend runs on its own thread (runtime/nvn/vulkan/renderthread.c); default on
     int vertex_read;     // VREAD_*: where the GPU reads vertex and index data (runtime/nvn/vulkan/exec.c)
