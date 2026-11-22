@@ -30,6 +30,7 @@ typedef struct {
     uint64_t size, data_off;
     uint32_t off;  // entry offset in the file table
     Dir *parent;
+    int idx;  // (romfs_build_list: its index in the list; path is NULL)
 } File;
 struct Dir {
     char *name, *path;
@@ -148,14 +149,15 @@ static bool copy_data(FILE *out, const char *path, uint64_t size, uint8_t *buf, 
     return true;
 }
 
-bool romfs_build(const char *dir, const char *out_path, void (*progress)(uint64_t, uint64_t), char *why, size_t why_size) {
+// The image of the tree root (scan / romfs_build_list); file data from the folder's files or from write.
+static bool build(Dir *root, const char *dir, RomfsWriteFn write, void *ctx, const char *out_path,
+                  void (*progress)(uint64_t, uint64_t), char *why, size_t why_size) {
     #define FAIL(...) do { if (why) snprintf(why, why_size, __VA_ARGS__); goto fail; } while (0)
     bool ok = false;
     FILE *out = NULL;
     uint8_t *dtab = NULL, *ftab = NULL, *buf = NULL;
     uint32_t *dbuckets = NULL, *fbuckets = NULL;
     Lists l = {0};
-    Dir *root = scan(dir, "", NULL, 0);
     if (!root) FAIL("can't read %s", dir);
     // table order: root, then each directory's subdirectories as flatten() lists them; files likewise
     if (l.nd == l.cd) l.dirs = realloc(l.dirs, sizeof *l.dirs * (l.cd = 64));
@@ -234,7 +236,9 @@ bool romfs_build(const char *dir, const char *out_path, void (*progress)(uint64_
         File *f = l.files[i];
         if (f->data_off > pos && fwrite(zero, 1, (size_t)(f->data_off - pos), out) != f->data_off - pos)
             FAIL("write failed (disk full?)");
-        if (!copy_data(out, f->path, f->size, buf, bufsize, &done, total, progress)) FAIL("can't copy %s", f->path);
+        if (f->path) {
+            if (!copy_data(out, f->path, f->size, buf, bufsize, &done, total, progress)) FAIL("can't copy %s", f->path);
+        } else if (!write(ctx, f->idx, out, &done, total, progress, why, why_size)) goto fail;  // (write says why)
         pos = f->data_off + f->size;
     }
     uint64_t tail = dhash_off - DATA_START - pos;
@@ -249,9 +253,57 @@ fail:
     if (out) fclose(out);
     if (!ok) remove(out_path);
     free(buf), free(dtab), free(ftab), free(dbuckets), free(fbuckets), free(l.dirs), free(l.files);
-    free_tree(root);
     return ok;
     #undef FAIL
+}
+
+bool romfs_build(const char *dir, const char *out_path, void (*progress)(uint64_t, uint64_t), char *why, size_t why_size) {
+    Dir *root = scan(dir, "", NULL, 0);
+    bool ok = build(root, dir, NULL, NULL, out_path, progress, why, why_size);
+    free_tree(root);
+    return ok;
+}
+
+// romfs_build_list: the tree from the paths (directories made on the way), sorted as scan sorts a folder's. Arrays
+// grow to 8, then double: full when the count is 0 or a power of two from 8 on.
+static bool grows(int n) { return n == 0 || (n >= 8 && !(n & (n - 1))); }
+static Dir *list_dir(Dir *parent, const char *name, size_t n) {
+    for (int i = 0; i < parent->ndirs; i++)
+        if (strlen(parent->dirs[i]->name) == n && !memcmp(parent->dirs[i]->name, name, n)) return parent->dirs[i];
+    Dir *d = calloc(1, sizeof *d);
+    d->name = malloc(n + 1), d->parent = parent;  // (no strndup on Windows)
+    memcpy(d->name, name, n), d->name[n] = 0;
+    if (grows(parent->ndirs)) parent->dirs = realloc(parent->dirs, sizeof *parent->dirs * (size_t)(parent->ndirs ? 2 * parent->ndirs : 8));
+    parent->dirs[parent->ndirs++] = d;
+    return d;
+}
+static void list_sort(Dir *d) {
+    if (d->ndirs) qsort(d->dirs, d->ndirs, sizeof *d->dirs, by_name_dir);
+    if (d->nfiles) qsort(d->files, d->nfiles, sizeof *d->files, by_name_file);
+    for (int i = 0; i < d->ndirs; i++) list_sort(d->dirs[i]);
+}
+
+bool romfs_build_list(const char *const *paths, const uint64_t *sizes, int n, RomfsWriteFn write, void *ctx,
+                      const char *out_path, void (*progress)(uint64_t, uint64_t), char *why, size_t why_size) {
+    Dir *root = calloc(1, sizeof *root);
+    root->name = strdup("");
+    for (int i = 0; i < n; i++) {
+        Dir *d = root;
+        const char *p = paths[i];
+        for (const char *sl; (sl = strchr(p, '/'));) {
+            if (sl > p) d = list_dir(d, p, (size_t)(sl - p));
+            p = sl + 1;
+        }
+        if (!*p) continue;
+        File *f = calloc(1, sizeof *f);
+        f->name = strdup(p), f->size = sizes[i], f->parent = d, f->idx = i;
+        if (grows(d->nfiles)) d->files = realloc(d->files, sizeof *d->files * (size_t)(d->nfiles ? 2 * d->nfiles : 8));
+        d->files[d->nfiles++] = f;
+    }
+    list_sort(root);
+    bool ok = build(root, "the file list", write, ctx, out_path, progress, why, why_size);
+    free_tree(root);
+    return ok;
 }
 
 // ------------------------------------------------------------------ copying the player's folder

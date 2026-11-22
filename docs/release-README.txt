@@ -23,7 +23,8 @@ on top of the base game's RomFS: use hac2l or hactoolnet.
 2. hac2l -k prod.keys --titlekeys=title.keys --basenca=base\<base program>.nca
          --exefsdir=game\exefs --romfsdir=game\romfs update\<update program>.nca
    (hactoolnet takes the same --basenca, --exefsdir and --romfsdir options.)
-Packed files (.xci, .nsp, .nsz, .nca) are not accepted by the start screen: extract them first.
+The start screen reads your .nsp / .xci files itself (with your prod.keys), and a .nup (github.com/a55uka/nup:
+base game, update in one unencrypted file) without keys. Compressed .nsz / .xcz files: decompress them first.
 
 How to play
 -----------

@@ -72,6 +72,12 @@ const NxCheck *nxpkg_check(const NxPkg *p);
 // from (romfs: the image written).
 void nxpkg_log_details(NxPkg *p, int upd, const char *romfs);
 
+// SHA-256 (the CPU's SHA extensions where it has them, ~2 GB/s), also used by runtime/nup.c for its files' checks.
+typedef struct { uint32_t s[8]; uint64_t len; uint8_t buf[64]; size_t nb; } NxSha256;
+void nx_sha256_init(NxSha256 *c);
+void nx_sha256_update(NxSha256 *c, const void *p, size_t n);
+void nx_sha256_final(NxSha256 *c, uint8_t out[32]);
+
 #ifdef __cplusplus
 }
 #endif

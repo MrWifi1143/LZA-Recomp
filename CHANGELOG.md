@@ -6,6 +6,12 @@ branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
 ## Unreleased (branch `LegendsA`)
 
+- Game files from a **.nup** ([NUP](https://github.com/a55uka/nup): an open single-file container for an unencrypted
+  dump - base game, updates as plain files): pick the folder with it in Game Files (or `--prepare --game
+  <file.nup>`). No prod.keys needed. It is set up into the same files as from the .nsp / .xci (the 1.1.1 update laid
+  over the base game, every file checked against its SHA-256 on the way); another version is refused as with the
+  .nsp. Split .nup files (base game, update, DLC in separate files) work in one folder.
+
 ## 2026-11-21: LegendsA-v1.4.0
 
 Previous release: LegendsA-v1.3.4 (1.3.5 was prepared but never released; its fixes are in this one). Game version:

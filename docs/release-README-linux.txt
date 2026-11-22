@@ -26,6 +26,8 @@ on top of the base game's RomFS: use hac2l or hactoolnet.
    (hactoolnet takes the same --basenca, --exefsdir and --romfsdir options.)
 The start screen can also read your .nsp / .xci files itself: put them in one folder with your prod.keys and
 pick that folder.
+A .nup (github.com/a55uka/nup: base game, update in one unencrypted file) works too, without prod.keys: put it
+in a folder and pick that folder.
 
 How to play (AppImage)
 ----------------------

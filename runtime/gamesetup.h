@@ -1,6 +1,7 @@
 // Game file setup on the start screen (runtime/gamesetup.c): the player picks the folder with their own
 // Pokémon Legends: Arceus 1.1.1 - the dumped .nsp / .xci of the base game and the update (read with their prod.keys,
-// runtime/nxpkg.c), or extracted files (exefs/ and romfs/, or a romfs.bin image) -, it is checked, set up in
+// runtime/nxpkg.c), a .nup holding them (runtime/nup.c, no keys), or extracted files (exefs/ and romfs/, or a
+// romfs.bin image) -, it is checked, set up in
 // <data root>/extracted (exefs copied, the RomFS image built) and the game code is recompiled there from it
 // (runtime/gamebuild.c). Runs on a background thread; the launcher polls its state.
 #pragma once
@@ -14,7 +15,7 @@ extern "C" {
 enum {
     SETUP_IDLE,         // nothing running
     SETUP_LOOKING,      // looking for the game files in the picked folder
-    SETUP_UNPACKING,    // reading them out of the .nsp / .xci (the RomFS image with the update applied)
+    SETUP_UNPACKING,    // reading them out of the .nsp / .xci / .nup (the RomFS image with the update applied)
     SETUP_COPYING,      // copying exefs / the RomFS image
     SETUP_IMAGE,        // building the RomFS image from romfs/
     SETUP_READING,      // generator: translating the game code
@@ -68,8 +69,8 @@ const char *game_version(const char *exefs);
 // Starts a setup from the picked folder (NULL: only rebuild the game code from files set up already).
 void setup_start(const char *folder);
 // The setup without a window, for a launcher's setup step (runtime/main.c --prepare --game <path> [--game <update>]
-// [--keys <prod.keys>]): `game` is the folder or the .nsp / .xci picked; lines "progress <0..1> <step>" go to out as it
-// runs. Returns the exit code: 0 ready to play, 20 + (SETUP_FAIL_* - SETUP_FAIL_NOT_FOUND) when it failed.
+// [--keys <prod.keys>]): `game` is the folder or the .nsp / .xci / .nup picked; lines "progress <0..1> <step>" go to
+// out as it runs. Returns the exit code: 0 ready to play, 20 + (SETUP_FAIL_* - SETUP_FAIL_NOT_FOUND) when it failed.
 int setup_prepare(const char *game, FILE *out);
 int setup_state(void);         // SETUP_*
 float setup_progress(void);    // 0..1 while running

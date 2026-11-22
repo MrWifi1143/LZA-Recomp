@@ -187,7 +187,7 @@ def main():
     for dp, dns, fns in os.walk(D):
         for n in dns + fns:
             l = n.lower()
-            if l.startswith('lasgame') or l.endswith(('.nso', '.nca', '.nsp', '.xci')) or l in ('prod.keys', 'title.keys') \
+            if l.startswith('lasgame') or l.endswith(('.nso', '.nca', '.nsp', '.xci', '.nup')) or l in ('prod.keys', 'title.keys') \
                     or (n in ('exefs', 'romfs') and n in dns):
                 bad.append(os.path.join(dp, n))
     if bad:

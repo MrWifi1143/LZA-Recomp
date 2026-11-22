@@ -250,7 +250,7 @@ __attribute__((target("sha,sse4.1"))) static void sha_blocks_ni(uint32_t s[8], c
 }
 #endif
 
-typedef struct { uint32_t s[8]; uint64_t len; uint8_t buf[64]; size_t nb; } Sha;
+typedef NxSha256 Sha;  // (nxpkg.h: runtime/nup.c checks its files with it too)
 static void (*g_sha_blocks)(uint32_t *, const uint8_t *, size_t);
 
 static void sha_init(Sha *c) {
@@ -285,6 +285,10 @@ static void sha_final(Sha *c, uint8_t out[32]) {
     sha_update(c, pad, 8);
     for (int i = 0; i < 32; i++) out[i] = (uint8_t)(c->s[i / 4] >> (24 - 8 * (i % 4)));
 }
+
+void nx_sha256_init(NxSha256 *c) { sha_init(c); }
+void nx_sha256_update(NxSha256 *c, const void *p, size_t n) { sha_update(c, p, n); }
+void nx_sha256_final(NxSha256 *c, uint8_t out[32]) { sha_final(c, out); }
 
 static void hex(const uint8_t *b, size_t n, char *out) {
     for (size_t i = 0; i < n; i++) out[2 * i] = "0123456789abcdef"[b[i] >> 4], out[2 * i + 1] = "0123456789abcdef"[b[i] & 15];

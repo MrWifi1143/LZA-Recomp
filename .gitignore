@@ -1,6 +1,7 @@
 # Game files and keys: NEVER commit
 *.xci
 *.nsp
+*.nup
 *.nca
 *.nso
 *.keys

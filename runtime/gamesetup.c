@@ -3,7 +3,8 @@
 // exefs/ is copied into <data root>/extracted (hard links where the file system allows), the RomFS image is copied
 // or built (runtime/romfs_build.c), then the game code is recompiled from exefs/ (runtime/gamebuild.c).
 // No extracted files but .nsp / .xci: read out of those instead (runtime/nxpkg.c), the newest update that makes a
-// supported build (1.1.1 for Arceus), the exefs checked before the old game files are replaced.
+// supported build (1.1.1 for Arceus), the exefs checked before the old game files are replaced. A .nup (runtime/nup.c:
+// the base game, update and add-on content as plain files in one container) the same way, without keys.
 #include "gamesetup.h"
 
 #include <SDL3/SDL.h>
@@ -19,6 +20,7 @@
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "hle.h"
+#include "nup.h"
 #include "nxpkg.h"
 #include "paths.h"
 #include "platform.h"
@@ -312,6 +314,80 @@ static bool from_packages(void) {
     return ok;
 }
 
+// From the player's .nup (runtime/nup.c), as from_packages: the exefs of each update (newest first, then the base game
+// alone) until one is a supported build, then the old game files go and that exefs, the RomFS image (the base game's
+// files with that update's laid over them) and any add-on content are written into extracted/ - plain files, every
+// one checked against its SHA-256 on the way: no keys.
+static bool from_nup(void) {
+    static const uint64_t titles[] = {TITLE_PLA, TITLE_EEVEE, TITLE_PIKACHU, 0};
+    int err;
+    char why[512] = "";
+    g_state = SETUP_UNPACKING;
+    Nup *p = nup_open(g_folder, titles, &err, why, sizeof why);
+    if (!p) {
+        LOG("[setup] .nup in %s: %s\n", g_folder, why);
+        g_state = err == NUP_ONLY_UPDATE ? SETUP_FAIL_NO_BASE : err == NUP_NO_GAME ? SETUP_FAIL_VERSION : SETUP_FAIL_UNPACK;
+        return false;
+    }
+    const char *file;
+    g_fail_file[0] = 0;
+    bool pla = nup_title(p) == TITLE_PLA;
+    int pick = -1, n = nup_update_count(p), order[17], no = 0;
+    for (int u = 1; u <= n && no < 16; u++) order[no++] = u;
+    order[no++] = 0;
+    for (int i = 0; pick < 0 && i < no; i++) {
+        int u = order[i];
+        plat_remove_tree(UNPACK_TMP);
+        mkdir(UNPACK_TMP, 0755);
+        if (!nup_write_exefs(p, u, UNPACK_TMP "/exefs", why, sizeof why)) {
+            LOG("[setup] exefs: %s\n", why);
+            int d = nup_damaged(p, &file);
+            if (d) snprintf(g_fail_file, sizeof g_fail_file, "%s", file);
+            g_state = d == 1 ? SETUP_FAIL_DAMAGED_BASE : d == 2 ? SETUP_FAIL_DAMAGED_UPDATE : SETUP_FAIL_UNPACK;
+            break;
+        }
+        bool good = game_ok(UNPACK_TMP "/exefs") && !game_pla_unsupported(UNPACK_TMP "/exefs");
+        char mid[17];
+        game_module_id(UNPACK_TMP "/exefs", mid);
+        LOG("[setup] %s v%u (main %s): %s\n", u ? "update" : "base game", nup_update_version(p, u), mid,
+            good ? "supported" : game_ok(UNPACK_TMP "/exefs") ? "not this build (Legends: Arceus needs 1.1.1)" : "not this game");
+        if (good) pick = u;
+    }
+    if (pick < 0) {
+        if (g_state == SETUP_UNPACKING) g_state = pla ? SETUP_FAIL_PLA_VERSION : SETUP_FAIL_VERSION;
+        plat_remove_tree(UNPACK_TMP);
+        nup_close(p);
+        return false;
+    }
+    rt_remove_game_files(ROOT);  // (an earlier or interrupted setup's)
+    mkdir(ROOT, 0755);
+    bool ok = rename(UNPACK_TMP "/exefs", ROOT "/exefs") == 0;
+    plat_remove_tree(UNPACK_TMP);
+    g_phase0 = 0, g_phase1 = 0.15f;
+    why[0] = 0;
+    int fail = ok ? 0 : SETUP_FAIL_COPY;
+    Uint64 t0 = SDL_GetTicks();
+    if (ok && !nup_write_romfs(p, pick, ROOT "/romfs.bin", copy_progress, why, sizeof why)) {
+        LOG("[setup] romfs image: %s\n", why);
+        int d = nup_damaged(p, &file);
+        if (d) snprintf(g_fail_file, sizeof g_fail_file, "%s", file);
+        fail = d == 1 ? SETUP_FAIL_DAMAGED_BASE : d == 2 ? SETUP_FAIL_DAMAGED_UPDATE : strstr(why, "write failed") ? SETUP_FAIL_COPY
+             : SETUP_FAIL_UNPACK;
+    } else if (ok && !romfs_check(ROOT "/romfs.bin", why, sizeof why)) {  // (the same check as every image)
+        LOG("[setup] romfs image: %s - the game wouldn't find its own files\n", why);
+        fail = SETUP_FAIL_ROMFS;
+    } else if (ok) LOG("[setup] romfs image written and checked in %.1f s (from the .nup, every file's SHA-256 matched)\n",
+                       (double)(SDL_GetTicks() - t0) / 1000);
+    if (fail) ok = false;
+    if (ok) {
+        if (nup_write_dlc(p, ROOT "/dlc.bin", why, sizeof why)) LOG("[setup] add-on content written\n");
+        else LOG("[setup] add-on content: %s\n", why);
+    }
+    nup_close(p);
+    if (!ok) g_state = fail;
+    return ok;
+}
+
 static bool build_code(void) {
     if (!gamebuild_available()) { g_state = SETUP_FAIL_TOOLS; return false; }
     // One compiler process per thread, as far as the memory goes: the generator and Windows take ~4 GB, each compiler
@@ -348,8 +424,9 @@ static void *setup_thread(void *arg) {
     LOG("[setup] %s: exefs %s, romfs %s, romfs.bin %s\n", g_folder, f.exefs[0] ? f.exefs : "-", f.romfs[0] ? f.romfs : "-",
         f.romfs_bin[0] ? f.romfs_bin : "-");
     if (!f.exefs[0] || (!f.romfs[0] && !f.romfs_bin[0])) {
-        if (f.package || nxpkg_any(g_folder)) {
-            if (from_packages() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
+        bool nup = nup_any(g_folder);  // (a .nup: no keys needed - read before any .nsp / .xci beside it)
+        if (nup || f.package || nxpkg_any(g_folder)) {
+            if ((nup ? from_nup() : from_packages()) && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
             LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");
             g_running = false;
             return NULL;
@@ -361,11 +438,12 @@ static void *setup_thread(void *arg) {
         game_module_id(f.exefs, mid);
         LOG("[setup] %s: Legends: Arceus, but not 1.1.1 (main %s) - this build needs Arceus 1.1.1\n", f.exefs, mid);
         g_state = SETUP_FAIL_PLA_VERSION;
-        // (an extracted base game left beside the .nsp / .xci files - an earlier extraction, say: the packages may hold
-        // the 1.1.1 update, so they're read instead of refusing the folder for the extracted copy)
-        if (f.package || nxpkg_any(g_folder)) {
+        // (an extracted base game left beside the .nsp / .xci / .nup files - an earlier extraction, say: the packages may
+        // hold the 1.1.1 update, so they're read instead of refusing the folder for the extracted copy)
+        bool nup = nup_any(g_folder);
+        if (nup || f.package || nxpkg_any(g_folder)) {
             LOG("[setup] packages in the folder too: reading those instead\n");
-            if (from_packages() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
+            if ((nup ? from_nup() : from_packages()) && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
             if (g_state == SETUP_FAIL_VERSION) g_state = SETUP_FAIL_PLA_VERSION;  // (no Arceus base game among them: the
             LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");      // extracted copy's message stands)
             g_running = false;
@@ -444,7 +522,7 @@ int setup_prepare(const char *game, FILE *out) {
                                        "Your update file is damaged or altered (what's in it doesn't match its own checksum): dump the 1.1.1 update again from your Switch",
                                        "Your game files are intact, but the base game and the update don't fit together (or are packed in a way the setup doesn't "
                                        "expect): please send lasrecomp.log in a bug report on Discord; a fresh dump of the base game may also help"};
-    if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
+    if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci / .nup>)\n"); return 2; }
     LOG("[setup] --prepare %s\n", game);
     setup_start(game);
     int last_st = -1, last_pct = -1, last_min = -2;

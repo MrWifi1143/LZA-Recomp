@@ -586,26 +586,26 @@ static void game_files_section(SDL_Window *win) {
                                          "O arquivo do seu jogo base está danificado ou alterado: o conteúdo não bate com o próprio checksum.",
                                          "O arquivo da sua atualização 1.1.1 está danificado ou alterado: o conteúdo não bate com o próprio checksum.",
                                          "Os arquivos do seu jogo estão intactos, mas o jogo base e a atualização não se encaixam (ou estão empacotados de um jeito que a instalação não espera)."};
-        static const char *const en_h[] = {"Choose the folder with your .nsp / .xci files, or the one that holds exefs and romfs.",
+        static const char *const en_h[] = {"Choose the folder with your .nsp / .xci or .nup files, or the one that holds exefs and romfs.",
                                            "Decompress them first (nsz -D), or dump them as .nsp / .xci.",
                                            "Pick the folder of your own Pokémon Legends: Arceus.", "Check there are about 6 GB free and try again.",
                                            "Check there are about 2 GB free and try again; details in lasrecomp.log.", "Download the release again.",
                                            "Dump prod.keys from your own Switch and put it next to the game files (or in .switch in your home folder).",
                                            "Dump prod.keys again from your Switch on its current system version; details in lasrecomp.log.",
-                                           "Put the base game's .nsp / .xci in the same folder as the update.",
+                                           "Put the base game's .nsp / .xci / .nup in the same folder as the update.",
                                            "The dump may be damaged; details in lasrecomp.log.",
                                            "Update the game to 1.1.1 on your Switch, dump the base game and the update, and put both in one folder (README).",
                                            "Dump the base game again from your own Switch (cartridge or installed game), put it in one folder with the 1.1.1 update and pick that folder; details in lasrecomp.log.",
                                            "Dump the base game again from your own Switch (cartridge or installed game), put it in one folder with the 1.1.1 update and pick that folder.",
                                            "Dump the 1.1.1 update again from your own Switch, put it in one folder with the base game and pick that folder.",
                                            "Please send lasrecomp.log (in the recomp's folder) in a bug report on Discord so we can fix it. A fresh dump of the base game from your own Switch may also help."};
-        static const char *const pt_h[] = {"Escolha a pasta com os seus arquivos .nsp / .xci, ou a que tem exefs e romfs.",
+        static const char *const pt_h[] = {"Escolha a pasta com os seus arquivos .nsp / .xci ou .nup, ou a que tem exefs e romfs.",
                                            "Descomprima antes (nsz -D), ou faça o dump como .nsp / .xci.",
                                            "Escolha a pasta do seu Pokémon Legends: Arceus.", "Confira se há uns 6 GB livres e tente de novo.",
                                            "Confira se há uns 2 GB livres e tente de novo; detalhes no lasrecomp.log.", "Baixe a release de novo.",
                                            "Faça o dump do prod.keys do seu próprio Switch e coloque junto dos arquivos do jogo (ou em .switch na sua pasta pessoal).",
                                            "Faça o dump do prod.keys de novo no Switch com a versão atual do sistema; detalhes no lasrecomp.log.",
-                                           "Coloque o .nsp / .xci do jogo base na mesma pasta da atualização.",
+                                           "Coloque o .nsp / .xci / .nup do jogo base na mesma pasta da atualização.",
                                            "O dump pode estar danificado; detalhes no lasrecomp.log.",
                                            "Atualize o jogo para a 1.1.1 no Switch, faça o dump do jogo base e da atualização e coloque os dois numa pasta (README).",
                                            "Faça o dump do jogo base de novo no seu próprio Switch (cartucho ou jogo instalado), coloque numa pasta com a atualização 1.1.1 e escolha essa pasta; detalhes no lasrecomp.log.",
@@ -623,9 +623,9 @@ static void game_files_section(SDL_Window *win) {
     } else {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 900);
         ImGui::TextUnformatted(T("Select the folder with your own Pokémon Legends: Arceus: the dumped base game and 1.1.1 update "
-                                 "(.nsp / .xci, with your prod.keys), or the extracted exefs and romfs.",
+                                 "(.nsp / .xci with your prod.keys, or one .nup), or the extracted exefs and romfs.",
                                  "Selecione a pasta com o seu Pokémon Legends: Arceus: o dump do jogo base e da atualização 1.1.1 "
-                                 "(.nsp / .xci, com o seu prod.keys), ou o exefs e o romfs extraídos."));
+                                 "(.nsp / .xci com o seu prod.keys, ou um .nup), ou o exefs e o romfs extraídos."));
         ImGui::PopTextWrapPos();
     }
     if (!ready && ImGui::Button(T("Select game folder...", "Selecionar pasta do jogo..."), ImVec2(-FLT_MIN, 0)))
@@ -1562,8 +1562,8 @@ extern "C" void launcher_lg_run(const char *root) {
                 ImGui::TextDisabled("%s", T("Open Game Files for why.", "Abra Arquivos do jogo para ver o motivo."));
             } else {
                 ImGui::TextColored(k_yellow, "%s", T("Game files needed", "Faltam os arquivos do jogo"));
-                ImGui::TextDisabled("%s", T("Your own dumped base game and update (.nsp / .xci) and prod.keys.",
-                                            "O dump do seu jogo base e da atualização (.nsp / .xci) e o prod.keys."));
+                ImGui::TextDisabled("%s", T("Your own dumped base game and update (.nsp / .xci and prod.keys, or one .nup).",
+                                            "O dump do seu jogo base e da atualização (.nsp / .xci e o prod.keys, ou um .nup)."));
             }
             ImGui::PopTextWrapPos();
             ImGui::EndGroup();
@@ -1639,10 +1639,10 @@ extern "C" void launcher_lg_run(const char *root) {
                 }
             } else if (page == PAGE_FILES) {
                 ImGui::TextWrapped("%s", T("Your own Pokémon Legends: Arceus 1.1.1: pick the folder with the dumped base game and update "
-                                           "(.nsp / .xci, with your prod.keys) or the extracted exefs and romfs. They are set up once "
+                                           "(.nsp / .xci with your prod.keys, or one .nup - no keys needed) or the extracted exefs and romfs. They are set up once "
                                            "and the game code is recompiled for this PC.",
                                            "O seu Pokémon Legends: Arceus 1.1.1: escolha a pasta com o dump do jogo base e da atualização "
-                                           "(.nsp / .xci, com o seu prod.keys) ou o exefs e o romfs extraídos. Eles são preparados uma vez "
+                                           "(.nsp / .xci com o seu prod.keys, ou um .nup - sem chaves) ou o exefs e o romfs extraídos. Eles são preparados uma vez "
                                            "e o código do jogo é recompilado para este PC."));
                 ImGui::Spacing();
                 focus_first();
