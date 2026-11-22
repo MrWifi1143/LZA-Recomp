@@ -161,7 +161,7 @@ void settings_save(void) {
     fprintf(f, "plugins_on = %s\n", g_settings.plugins_on);
     fprintf(f, "mouse_sens = %.3f\n", g_settings.mouse_sens);
     fprintf(f, "stick_deadzone = %.2f\n", g_settings.stick_deadzone);
-    fprintf(f, "rumble_strength = %.1f\n", g_settings.rumble);
+    fprintf(f, "rumble_strength = %.2f\n", g_settings.rumble);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);

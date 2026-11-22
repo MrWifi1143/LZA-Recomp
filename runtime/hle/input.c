@@ -862,6 +862,18 @@ void input_frame(uint64_t frame) {
 #define qt g_mqt
 #define active g_mq_active
             char path[1100], line[160];
+            if (dir) {  // (<dir>/rumble "<low> <high>": a vibration as the game sends one, both sides - the strength test)
+                snprintf(path, sizeof path, "%s/rumble", dir);
+                FILE *r = fopen(path, "r");
+                float lo = 0, hi = 0;
+                if (r && fscanf(r, "%f %f", &lo, &hi) == 2) {
+                    void input_rumble(uint32_t h, const float *v);
+                    const float v[4] = {lo, 160, hi, 320};
+                    LOG("[input] test vibration %.2f %.2f\n", lo, hi);
+                    input_rumble(0, v), input_rumble(1, v);
+                }
+                if (r) fclose(r), remove(path);
+            }
             snprintf(path, sizeof path, "%s/cmd", dir ? dir : "");
             FILE *f = dir ? fopen(path, "r") : NULL;
             if (f) {
@@ -1437,6 +1449,7 @@ void input_rumble(uint32_t h, const float *v) {
     int m = (int)(h & 1);
     g_vib[m][0] = v[0] > 0 ? (v[0] < 1 ? v[0] : 1) : 0, g_vib[m][1] = v[2] > 0 ? (v[2] < 1 ? v[2] : 1) : 0;
     float lo = g_vib[0][0] > g_vib[1][0] ? g_vib[0][0] : g_vib[1][0], hi = g_vib[0][1] > g_vib[1][1] ? g_vib[0][1] : g_vib[1][1];
+    const float lo_game = lo, hi_game = hi;
     lo *= g_settings.rumble, hi *= g_settings.rumble;  // (Vibration Strength: Settings / larecomp.ini rumble_strength)
     uint16_t l16 = (uint16_t)(lo * 65535.0f), h16 = (uint16_t)(hi * 65535.0f);
     static uint16_t last_l = 1, last_h = 1;
@@ -1445,7 +1458,8 @@ void input_rumble(uint32_t h, const float *v) {
     if (l16 == last_l && h16 == last_h && now - last_t < 150) return;  // (the same again: refreshed now and then)
     last_l = l16, last_h = h16, last_t = now;
     static int logged;
-    if ((l16 || h16) && logged < 5) logged++, LOG("[input] rumble low %.2f high %.2f\n", lo, hi);
+    if ((l16 || h16) && logged < (getenv("LARECOMP_RUMBLE_LOG") ? 400 : 5))
+        logged++, LOG("[input] rumble low %.2f high %.2f (the game's %.2f %.2f x strength %.2f)\n", lo, hi, lo_game, hi_game, g_settings.rumble);
     if (pad) SDL_RumbleGamepad(pad, l16, h16, 250);
 }
 HLE_FUNC("_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", hid_send_vibration) {
