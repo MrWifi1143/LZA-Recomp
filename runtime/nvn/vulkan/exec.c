@@ -5168,7 +5168,7 @@ static void draw_(CmdRec *r, bool indexed) {
             uint64_t vh = vs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(vs + 0x30), 0x200) : 0;
             pr->gd_key = gd_key_draw(pr->fs_hash, vh);
             gd_register(pr->gd_key, 1, vh, pr->fs_hash, vs, fs, pr->vi ? pr->vi->msl : NULL, pr->fi ? pr->fi->msl : NULL);
-            pr->gd_skip = (int8_t)gd_skip_lookup(pr->gd_key);
+            pr->gd_skip = (int8_t)gd_skip_lookup_draw(pr->gd_key, pr->fs_hash, vh);
             pr->gd_iso = gd_isolate_lookup(pr->gd_key);
         }
         if (pr->gd_skip && gd_skip_hit(pr->gd_skip - 1)) { stat_skipped++; return; }  // (crashed the GPU twice: gpudiag.c)

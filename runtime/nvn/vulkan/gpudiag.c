@@ -17,8 +17,12 @@
 //   such a program was there both times (the crash may be in it); at most 3 from one pair of crashes, 8 in all; a
 //   skipped program that turns out to be common (> 2% of a frame's draws for 30 frames) is drawn again and leaves
 //   the list. Except a program that was ALONE on the GPU at two exact crashes (nothing else it could be): skipped up
-//   to 10% of the draws (not full-screen), and kept up to 10% ("sole" in the note) - a missing effect beats a crash
-//   every time (an RTX 5060 Laptop at the Z-A intro, 2026-11-22: one city material, 3.4% of the draws, twice). Entries belong to one GPU + driver version: a driver update clears the list.
+//   to 10% of the draws (not full-screen), and kept however common it gets later ("sole" in the note: drawing it
+//   again is the crash again) - a missing effect beats a crash every time (an RTX 5060 Laptop at the Z-A intro,
+//   2026-11-22: one city material, 3.4% of the draws, twice). Two such programs sharing a shader (the same fragment
+//   shader with two vertex shaders, or the other way round): that shader is the bad one - skipped with every program
+//   it is in ("fs <hash>" / "vs <hash>" in the note), not one pair at a time (a fragment shader in three programs
+//   was six crashes before). Entries belong to one GPU + driver version: a driver update clears the list.
 // Switches: LARECOMP_GPUCRASH_RESET=1 deletes the note (deleting gpucrash.json does the same), LARECOMP_GPU_AUTOSKIP=0
 // keeps the list but draws everything, LARECOMP_GPUDIAG=0 turns it all off, LARECOMP_GPUDIAG_DRAWMARKS=0/1 forces the
 // per-draw checkpoints, LARECOMP_GPUDIAG_ISOLATE=0 no one-at-a-time drawing, LARECOMP_GPUDIAG_CLEAN_MIN=<minutes> the
@@ -121,7 +125,8 @@ static struct {
     int64_t armed_at;
     GdCrash crash[MAX_CRASH];
     int ncrash;
-    struct { uint64_t key; char name[48]; uint8_t sole; } skip[MAX_SKIP];  // (sole: alone at two exact crashes)
+    struct { uint64_t key, fs, vs; char name[48]; uint8_t sole, stage; } skip[MAX_SKIP];  // (sole: alone at two exact
+    // crashes; stage 0 the program (key, its fs + vs hashes), 1 its fragment shader fs in any program, 2 its vertex shader vs)
     int nskip;
 } note;
 static uint32_t cur_vendor, cur_device, cur_driver;
@@ -181,8 +186,19 @@ static void note_read(void) {
         if ((v = field(line, "skip_program")) && note.nskip < MAX_SKIP) {
             const char *p = strchr(v, '"'), *e = p ? strchr(p + 1, '"') : NULL;
             uint64_t k = p && e ? parse_name(p + 1) : 0;
+            int stage = 0;
+            uint64_t sfs = 0, svs = 0;
+            if (p && e && !k && (!strncmp(p + 1, "fs ", 3) || !strncmp(p + 1, "vs ", 3))) {  // (a shader: "fs <hash>" / "vs <hash>")
+                uint64_t h = strtoull(p + 4, NULL, 16);
+                if (h) stage = p[1] == 'f' ? 1 : 2, k = h, sfs = stage == 1 ? h : 0, svs = stage == 2 ? h : 0;
+            } else if (k && !strncmp(p + 1, "fs ", 3)) {
+                char *q;
+                sfs = strtoull(p + 4, &q, 16);
+                if (!strncmp(q, " vs ", 4)) svs = strtoull(q + 4, NULL, 16);
+            }
             if (k) {
                 note.skip[note.nskip].key = k;
+                note.skip[note.nskip].stage = (uint8_t)stage, note.skip[note.nskip].fs = sfs, note.skip[note.nskip].vs = svs;
                 snprintf(note.skip[note.nskip].name, sizeof note.skip[0].name, "%.*s", (int)(e - p - 1), p + 1);
                 const char *so = field(line, "sole");
                 note.skip[note.nskip].sole = so && atoi(so) != 0;
@@ -284,7 +300,7 @@ bool gd_setup(const VkPhysicalDeviceProperties *props, const char *drv, bool has
     }
     for (int i = 0; i < note.nskip; i++) {
         skip_active[i] = skip_on;
-        LOG("[vk] program %s crashed the GPU twice on driver %s: skipped%s\n", note.skip[i].name, cur_drv,
+        LOG("[vk] %s %s crashed the GPU twice on driver %s: skipped%s\n", note.skip[i].stage ? "shader" : "program", note.skip[i].name, cur_drv,
             skip_on ? " from now on" : " - not now (LARECOMP_GPU_AUTOSKIP=0)");
     }
     e = getenv("LARECOMP_GPUDIAG_DRAWMARKS");
@@ -349,7 +365,14 @@ bool gd_isolate_lookup(uint64_t key) {
     return false;
 }
 int gd_skip_lookup(uint64_t key) {
-    for (int i = 0; i < note.nskip; i++) if (note.skip[i].key == key) return i + 1;
+    for (int i = 0; i < note.nskip; i++) if (!note.skip[i].stage && note.skip[i].key == key) return i + 1;
+    return 0;
+}
+int gd_skip_lookup_draw(uint64_t key, uint64_t fs_hash, uint64_t vs_hash) {  // (the program, or one of its shaders)
+    for (int i = 0; i < note.nskip; i++)
+        if (note.skip[i].stage == 0 ? note.skip[i].key == key
+            : note.skip[i].stage == 1 ? fs_hash && note.skip[i].fs == fs_hash : vs_hash && note.skip[i].vs == vs_hash)
+            return i + 1;
     return 0;
 }
 bool gd_skip_hit(int idx) {
@@ -396,7 +419,7 @@ void gd_frame(uint64_t draws_total) {
         for (int i = 0; i < note.nskip; i++) tries += skip_tries[i];
         uint64_t all = drawn + tries;
         for (int i = 0; i < note.nskip; i++) {
-            if (skip_active[i] && all >= 200 && skip_tries[i] * (note.skip[i].sole ? 10 : 50) > all) {  // (2%; sole 10%)
+            if (skip_active[i] && !note.skip[i].sole && all >= 200 && skip_tries[i] * 50 > all) {  // (2%; sole: kept)
                 if (++skip_common_frames[i] == 30) {
                     skip_active[i] = false, skip_removed[i] = true;
                     LOG("[vk] program %s is %.1f%% of the draws - too common to skip: drawn again (and off the skip list)\n",
@@ -640,8 +663,31 @@ void gd_device_lost(const char *fault) {
     }
     note.ncrash++;
     for (int i = 0; i < ncand && note.nskip < MAX_SKIP; i++) {
+        const GdProg *p = prog_of(cand[i]);
+        if (cand_sole[i] && p && p->kind == 1) {  // a sole skip already there with the same fragment / vertex shader: that shader
+            int hit = -1, stage = 0;
+            for (int j = 0; j < note.nskip && hit < 0; j++) {
+                if (!note.skip[j].sole || note.skip[j].stage || skip_removed[j]) continue;
+                if (note.skip[j].fs == p->fs_hash && note.skip[j].vs != p->vs_hash) hit = j, stage = 1;
+                else if (note.skip[j].vs == p->vs_hash && note.skip[j].fs != p->fs_hash) hit = j, stage = 2;
+            }
+            if (hit >= 0) {
+                uint64_t h = stage == 1 ? p->fs_hash : p->vs_hash;
+                char was[48];
+                snprintf(was, sizeof was, "%s", note.skip[hit].name);
+                note.skip[hit].stage = (uint8_t)stage, note.skip[hit].key = h;
+                note.skip[hit].fs = stage == 1 ? h : 0, note.skip[hit].vs = stage == 2 ? h : 0;
+                snprintf(note.skip[hit].name, sizeof note.skip[0].name, "%s %016llx", stage == 1 ? "fs" : "vs", (unsigned long long)h);
+                LOG("[vk] the %s shader %016llx crashed the GPU in two programs (%s, and now with %s %016llx): skipped in every "
+                    "program from now on\n", stage == 1 ? "fragment" : "vertex", (unsigned long long)h, was, stage == 1 ? "vs" : "fs",
+                    (unsigned long long)(stage == 1 ? p->vs_hash : p->fs_hash));
+                continue;
+            }
+        }
         note.skip[note.nskip].key = cand[i];
         note.skip[note.nskip].sole = cand_sole[i];
+        note.skip[note.nskip].stage = 0;
+        note.skip[note.nskip].fs = p && p->kind == 1 ? p->fs_hash : 0, note.skip[note.nskip].vs = p && p->kind == 1 ? p->vs_hash : 0;
         prog_name(cand[i], note.skip[note.nskip].name, sizeof note.skip[0].name);
         LOG("[vk] program %s crashed the GPU twice on driver %s: skipped from now on\n", note.skip[note.nskip].name, cur_drv);
         note.nskip++;
