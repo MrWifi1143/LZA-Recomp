@@ -417,20 +417,24 @@ function Q:available()
   end
   return true
 end
--- ---- Arceus: the game's own request (Legends Studio's Quest Builder makes it: native = {id = "sub_901"}, or the older
--- native = "sub_901") - Missions & Requests, the field HUD's tracker, the map / field guidance markers and the rewards
--- box are the game's. Its stages are 1 offered, 10 * step, 10 * (steps + 1) handed back, 255 done (Studio's
--- formats/questnative.h makes one per step). Moved with the game's own trigger actions (AppCommand.ExecuteEventCommand
--- in the field script): quest_start TRUE = progress 10 and the game's guidance on it (its tracker shows), then
--- quest_progress_set, quest_end = 255 and the entry's item rewards given by the game. The game's "Request N" / COMPLETE
--- banners (CallMssnStart / CallMssnEnd) are not used: from field code they never close, and run in an event of the
--- mod's own closing one crashed the game (2026-11-22) - our notices say it. (Z-A: none of this - its own native design.)
+-- ---- Arceus: the game's own request (Legends Studio's Quest Builder makes it: native = {id = "sub_901", events = true,
+-- rewards = true}, or the older native = "sub_901") - Missions & Requests, the field HUD's tracker, the map / field
+-- guidance markers, the rewards box and the "Request N" / COMPLETE banners are the game's. Its stages are 1 offered,
+-- 10 * step, 10 * (steps + 1) handed back, 255 done (Studio's formats/questnative.h makes one per step). Moved with the
+-- game's own trigger actions (AppCommand.ExecuteEventCommand in the field script): quest_progress_set for the steps;
+-- with events = true the start and the end are the request's own events (ev_lzq_<id>_start / _end, run with
+-- call_event): the banner, then quest_start TRUE (10, guidance on) / quest_end TRUE (255, the rewards given) - the
+-- library waits for the progress to show it (banner_poll); without them quest_start / quest_end directly. The game
+-- gives the items (item_add rows); rewards = true: the money too (a money_add row) and each Pokémon is a poke_add preset
+-- of the mod's (pokemon[i].preset) the library adds with the game's poke_add; else the library gives the Pokémon and
+-- the money. (Z-A: none of this - its own native design.)
 local function native_id(q)
   if ZA then return nil end
   local n = q.def.native
   if type(n) == "table" then return n.id end
   return n
 end
+local function native_flag(q, k) return not ZA and type(q.def.native) == "table" and q.def.native[k] == true end
 local function native_value(q, r)  -- (the stage the request shows for where the quest is)
   if r.s == "done" then return 255 elseif r.s == "ready" then return 10 * (#q.def.steps + 1)
   elseif r.s == "active" then return 10 * (r.step or 1) end
@@ -447,11 +451,47 @@ local function native_run(q, code, what)
   q.env.game.script(code, function(_, err) if err then report(q, "native request " .. what, err) end end)
 end
 -- what = "start" | "step" | "ready" | "done": the request moved the game's way (guidance, its rewards)
-local function native_move(q, what, r)
+-- the banners: one at a time, once no talk or window is up; meanwhile the quest's characters' Talk prompts are off and
+-- talks wait (the A that closes a banner must not start one); done when the request's progress shows the event's
+-- quest_start / quest_end ran (or after 2 minutes: that action run directly)
+local banners = {}
+local function prompts(q, on) for _, n in pairs(q.npcs) do if n.valid and n:valid() then n.talk = (not on) and false or nil end end end
+local function banner_poll()
+  local b = banners[1]
+  if not b then return end
+  local t = now()
+  if not b.sent then
+    if busy or talk or t < busy_until then return end
+    b.sent, b.t0 = t, t
+    busy = true
+    prompts(b.q, false)
+    native_run(b.q, b.code, "banner")
+    return
+  end
+  local function finish_(fallback)
+    table.remove(banners, 1)
+    if fallback then native_run(b.q, fallback, "banner fallback") end
+    prompts(b.q, true)
+    busy = false
+    busy_until = now() + 1
+    if b.after then safe(b.q, "after the banner", b.after) end
+  end
+  if t - b.t0 > 120 then finish_(b.fallback) return end
+  if b.asking or (b.asked and t - b.asked < 0.5) then return end
+  b.asking, b.asked = true, t
+  b.q.env.game.script(fmt("return %s:GetProgress(FnvHash64.new(%q))", QL, native_id(b.q)), function(res)
+    b.asking = false
+    if (tonumber(res) or 0) >= b.want then finish_() end
+  end)
+end
+local function native_move(q, what, r, after)
   local id = native_id(q)
-  if not id then return end
-  if what == "start" then native_run(q, exec("quest_start", id, "TRUE"), what)
-  elseif what == "done" then native_run(q, exec("quest_end", id, "TRUE"), what)
+  if not id then if after then after() end return end
+  local kind = what == "start" and "quest_start" or what == "done" and "quest_end"
+  if kind and native_flag(q, "events") then
+    banners[#banners + 1] = {q = q, code = exec("call_event", "Ev_lzq_" .. id .. (what == "start" and "_start" or "_end")),
+                             want = what == "start" and 10 or 255, fallback = exec(kind, id, "TRUE"), after = after}
+  elseif kind then native_run(q, exec(kind, id, "TRUE"), what) if after then after() end
   else native_run(q, exec("quest_progress_set", id, native_value(q, r)), what) end
 end
 -- (a quietly set progress: a reset, or the request brought in line with the quest's state after a load)
@@ -475,20 +515,28 @@ function Q:start()
   tracked = self
   begin_step(self, r)
   native_move(self, "start", r)
-  G.ui.notify((native_id(self) and "Request accepted: " or "New quest: ") .. self.def.title, 5)
+  if not native_flag(self, "events") then G.ui.notify((native_id(self) and "Request accepted: " or "New quest: ") .. self.def.title, 5) end
   emit("quest_started", self.id, self)
   if #self.def.steps == 0 then self:advance() end
 end
 local function give_rewards(q)
   local rw = q.def.rewards or {}
-  local by_game = native_id(q) ~= nil  -- (Arceus native: the entry's item_add rewards - the game's quest_end gives them)
+  local native_ = native_id(q) ~= nil           -- (Arceus native: the items are the request's item_add rewards)
+  local all = native_ and native_flag(q, "rewards")  -- (and the Pokémon and the money its poke_add / money_add ones)
+  local banner = native_flag(q, "events")      -- (the COMPLETE banner lists the items)
   for _, it in ipairs(rw.items or {}) do
     local ok, e = true, nil
-    if not by_game then ok, e = pcall(G.item.give, it.id, it.n or 1, ZA) end
-    if not ok then report(q, "reward item", e) elseif not ZA then G.ui.notify(fmt("Got %s x%d", it.name or ("item " .. it.id), it.n or 1), 4) end
+    if not native_ then ok, e = pcall(G.item.give, it.id, it.n or 1, ZA) end
+    if not ok then report(q, "reward item", e) elseif not ZA and not banner then G.ui.notify(fmt("Got %s x%d", it.name or ("item " .. it.id), it.n or 1), 4) end
   end
   local pokes = rw.pokemon or (rw.species and {rw}) or {}
-  if #pokes > 0 and G.party then  -- (made from one of the player's own: the party asked for first)
+  if all then  -- (each Pokémon a poke_add preset of the mod's - Studio's "lzq_<id>_<i>": the game's own poke_add, run from
+    -- the field once the request is done: quest_end run inside the end event left a poke_add row out)
+    for _, p in ipairs(pokes) do
+      if p.preset then native_run(q, exec("poke_add", p.preset), "Pokémon") end
+      G.ui.notify(fmt("Got %s (Lv. %d)", p.name or ("Pokémon #" .. p.species), p.level or 5), 5)
+    end
+  elseif #pokes > 0 and G.party then  -- (made from one of the player's own: the party asked for first)
     local function give(tries)
       for _, p in ipairs(pokes) do
         local ok, b, why = pcall(G.pokemon.give, {species = p.species, level = p.level or 5, form = p.form, shiny = p.shiny, name = p.name})
@@ -502,7 +550,7 @@ local function give_rewards(q)
   if rw.money and rw.money > 0 then
     if ZA then report(q, "reward money", "Z-A: no money command found - left out")
     else
-      q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money)))
+      if not all then q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money))) end
       G.ui.notify(fmt("Got %d money", floor(rw.money)), 4)
     end
   end
@@ -510,9 +558,11 @@ end
 function Q:finish()
   local r = {s = "done"}
   put(self, r)
-  native_move(self, "done", r)
-  give_rewards(self)
-  G.ui.notify((native_id(self) and "Request complete: " or "Quest complete: ") .. self.def.title, 6)
+  local q = self
+  native_move(self, "done", r, function()  -- (with the banner: once it's closed and the game gave its rewards)
+    give_rewards(q)
+    if not native_flag(q, "events") then G.ui.notify((native_id(q) and "Request complete: " or "Quest complete: ") .. q.def.title, 6) end
+  end)
   emit("quest_done", self.id, self)
   if tracked == self then tracked = nil end
   for name, n in pairs(self.npcs) do  -- (the step characters go; the giver stays unless it asked to go too)
@@ -731,6 +781,7 @@ end
 local tick_n, combo = 0, false
 local function poll()
   tick_n = tick_n + 1
+  banner_poll()
   local p = player.pos()
   local c = player.button("R") and player.button("DOWN")  -- (R + d-pad down: the journal)
   if c and not combo then quest.journal() end
