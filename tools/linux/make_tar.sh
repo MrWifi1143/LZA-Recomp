@@ -111,7 +111,7 @@ cp "$D"/python/lib/python3.12/site-packages/capstone-*.dist-info/LICENSE.TXT "$D
 cp "$D"/python/lib/python3.12/site-packages/lz4-*.dist-info/licenses/LICENSE "$D/licenses/python-lz4-LICENSE.txt" 2>/dev/null || true
 cp third_party/licenses/GPL-2.0.txt "$D/licenses/unicorn-COPYING-GPL-2.0.txt"
 # nothing from the game: no game code library, no game files
-! find "$D" -iname 'lasgame*' -o -iname '*.nso' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.xci' \
+! find "$D" -iname 'lasgame*' -o -iname '*.nso' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.xci' -o -iname '*.nup' \
     -o -iname 'prod.keys' -o -iname 'title.keys' -o -name exefs -o -name romfs | grep .
 cd "$L/dist" && rm -f "LZA-Recomp-$TAG-linux-x86_64.tar.gz" && tar czf "LZA-Recomp-$TAG-linux-x86_64.tar.gz" "LZA-Recomp-$TAG"
 du -sh "$D" "$L/dist/LZA-Recomp-$TAG-linux-x86_64.tar.gz"

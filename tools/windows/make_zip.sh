@@ -74,7 +74,7 @@ cp "$D"/python/Lib/site-packages/capstone-*.dist-info/LICENSE.TXT "$D/licenses/c
 cp "$D"/python/Lib/site-packages/lz4-*.dist-info/licenses/LICENSE "$D/licenses/python-lz4-LICENSE.txt"
 cp third_party/licenses/GPL-2.0.txt "$D/licenses/unicorn-COPYING-GPL-2.0.txt"
 # nothing from the game: no game code library, no game files
-! find "$D" -iname 'lasgame*' -o -iname '*.nso' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.xci' \
+! find "$D" -iname 'lasgame*' -o -iname '*.nso' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.xci' -o -iname '*.nup' \
     -o -iname 'prod.keys' -o -iname 'title.keys' -o -name exefs -o -name romfs | grep .
 # line ends for Notepad
 for f in "$D"/README.txt "$D"/LICENSE.txt "$D"/licenses/*; do sed -i 's/\r*$/\r/' "$f"; done

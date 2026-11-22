@@ -100,7 +100,14 @@ it, the game runs as without the DLC.
 --basenca=<base program>.nca --exefsdir=game/exefs --romfsdir=game/romfs <update program>.nca`), plus an optional
 `dlc` folder beside them with the DLC's RomFS.
 
-**Without a window** (launchers, scripts): `ZARecomp --prepare --game <base .nsp / .xci or folder> [--game <update .nsp>] [--game <DLC .nsp>]
+**A `.nup` works too, without keys.** [NUP](https://github.com/a55uka/nup) is an open single-file container for an
+unencrypted dump: the base game, its updates and its DLC as plain files. Put the `.nup` in a folder and pick that folder
+(or give it to `--prepare --game`): the recomp unpacks it into the same files as from the `.nsp` - the 2.0.2 update
+laid over the base game, every file checked against its SHA-256 - and no `prod.keys` is needed. The update inside
+must be 2.0.2, as with the `.nsp`. Split `.nup` files (base game, update and DLC in separate files) work when they're
+in the same folder.
+
+**Without a window** (launchers, scripts): `ZARecomp --prepare --game <base .nsp / .xci / .nup or folder> [--game <update .nsp>] [--game <DLC .nsp>]
 [--keys <prod.keys>]` sets the game up as **Select game folder...** does and prints `progress <0..1> <step>` lines;
 it exits with 0 when the game is ready to play. [RecompLauncher](https://recomplauncher.com) uses it (`recomplauncher.json`).
 

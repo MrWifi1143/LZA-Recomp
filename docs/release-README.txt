@@ -30,7 +30,8 @@ can't apply Z-A's update: use hac2l or hactoolnet.
    (hactoolnet takes the same --basenca, --exefsdir and --romfsdir options.) A title key missing from your
    title.keys is in that .nsp's .tik file (rights ID at offset 0x2A0, key at 0x180): the base game's and the
    update's each have one.
-Packed files (.xci, .nsp, .nsz, .nca) are not accepted by the start screen: extract them first.
+The start screen reads your .nsp / .xci files itself (with your prod.keys), and a .nup (github.com/a55uka/nup:
+base game, update and DLC in one unencrypted file) without keys. Compressed .nsz / .xcz files: decompress them first.
 
 How to play
 -----------
