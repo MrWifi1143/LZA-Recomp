@@ -679,13 +679,185 @@ static const ListRule *list_rule(const char *rel) {
     return NULL;
 }
 
+// ------------------------------------------------------------------ clothing data (Legends Studio's Outfit Builder): by a key,
+// the root's other fields kept. Each outfit mod carries whole copies of the clothing files it adds to; two of them merge
+// into one list per file - the first mod's entries, then each later mod's with keys not in yet:
+//   Z-A  world/exl/dress_up_data/dress_up_data/dress_up_data.bin   {0 [item {0 u32 id, ...}]} by id, SORTED by id (the
+//        game looks items up by it); dress_up_group_data.bin {0 [{0 name}]}; ik_chara/savm_pc/**.ccdatam {0 [{0 look}]};
+//        ik_chara/sav_pc/**.ccdata {0 parts, 1, 3 [variant {0 name}]}; ik_chara/model_pc/**.trmmt {2 [variation {0 name}]};
+//        world/exl/shop/shop_dress_up_lineup/... {0 [lineup {0 name, 1 [item {0 u32 id}]}]}: a lineup two mods add to gets
+//        the items of both (by id)
+//   Arceus bin/chara/table/dressup_table_p1.bin / _p2.bin        {0 [item {0 name}]} by name
+typedef struct {
+    const char *what;
+    int list, key, ksize;   // (the root's list field; its entries' key field; 0 a string, 4 a u32)
+    bool sorted;            // (the result sorted by the u32 key)
+    uint32_t root_offs;     // (the root's other offset fields, as a bit mask: kept, pointing at the first mod's)
+    int sub, sub_key;       // (lineups: a list in each entry merged too, by this u32 key; -1 none)
+} KeyRule;
+typedef struct { int src; uint64_t t; const char *s; uint32_t sl; uint32_t u; } KEnt;
+static bool kent(const Blob *b, uint64_t t, int key, int ksize, KEnt *e) {
+    if (ksize == 4) { uint64_t a = fb_field(b, t, key); e->u = a ? rd32(b, a) : 0; e->s = NULL, e->sl = 0; return a != 0; }
+    return fb_str(b, fb_field(b, t, key), &e->s, &e->sl);
+}
+static bool kent_same(const KEnt *a, const KEnt *b, int ksize) { return ksize == 4 ? a->u == b->u : a->sl == b->sl && !memcmp(a->s, b->s, a->sl); }
+static int kent_cmp(const void *x, const void *y) { const KEnt *a = x, *b = y; return a->u < b->u ? -1 : a->u > b->u; }
+// the entries of a list (each mod's, in order), first key kept
+static int kcollect(const Blob *in, int n, int m0, const uint64_t *lists, int key, int ksize, KEnt **out) {
+    KEnt *e = NULL;
+    int ne = 0, cap = 0;
+    for (int m = m0; m < n; m++) {
+        if (!lists[m]) continue;
+        uint64_t data = lists[m] + 4;
+        uint32_t cnt = rd32(&in[m], lists[m]);
+        if (data + 4ull * cnt > in[m].n) continue;
+        for (uint32_t k = 0; k < cnt; k++) {
+            KEnt x = {m, fb_deref(&in[m], data + 4ull * k), NULL, 0, 0};
+            if (!x.t || !kent(&in[m], x.t, key, ksize, &x)) continue;
+            bool have = false;
+            for (int j = 0; j < ne && !have; j++) have = kent_same(&e[j], &x, ksize);
+            if (have) continue;
+            if (ne == cap) cap = cap ? cap * 2 : 1024, e = realloc(e, sizeof *e * (size_t)cap);
+            e[ne++] = x;
+        }
+    }
+    *out = e;
+    return ne;
+}
+typedef struct { uint8_t *b; uint64_t n, cap; } Out;
+static uint64_t oput(Out *o, const void *p, uint64_t n, uint64_t align) {
+    uint64_t at = (o->n + align - 1) & ~(align - 1);
+    if (at + n > o->cap) { o->cap = (at + n) * 2 + 4096; o->b = realloc(o->b, o->cap); }
+    memset(o->b + o->n, 0, at - o->n);
+    if (p) memcpy(o->b + at, p, n); else memset(o->b + at, 0, n);
+    o->n = at + n;
+    return at;
+}
+static void oset32(Out *o, uint64_t at, uint32_t v) { memcpy(o->b + at, &v, 4); }
+static bool merge_keyed(const char *rel, Blob *in, const char *const *who, int n, const KeyRule *r, Blob *out) {
+    uint64_t lists[MODS_MAX] = {0}, roots[MODS_MAX];
+    for (int m = 0; m < n; m++) {
+        roots[m] = fb_root(&in[m]);
+        lists[m] = fb_deref(&in[m], fb_field(&in[m], roots[m], r->list));
+        if (!lists[m] || lists[m] + 4 > in[m].n) LOG("[mods] %s of %s: no %s list - left out\n", rel, who[m], r->what), lists[m] = 0;
+    }
+    if (!lists[0]) return false;
+    KEnt *e;
+    int ne = kcollect(in, n, 0, lists, r->key, r->ksize, &e);
+    if (r->sorted) qsort(e, (size_t)ne, sizeof *e, kent_cmp);
+    // the head: [root offset][the first mod's root vtable + table, its list field and offsets re-pointed][the list]
+    // [lineups made new: vtable, table, their items' list]; then each mod's file whole, 16-aligned
+    Out o = {0};
+    uint64_t r0 = roots[0];
+    int32_t so;
+    memcpy(&so, in[0].b + r0, 4);
+    uint64_t vt0 = (uint64_t)((int64_t)r0 - so);
+    uint16_t vsz = rd16(&in[0], vt0), tsz = rd16(&in[0], vt0 + 2);
+    oput(&o, NULL, 4, 4);
+    uint64_t vt_at = oput(&o, in[0].b + vt0, vsz, 2);
+    uint64_t root_at = oput(&o, in[0].b + r0, tsz, 8);
+    int32_t nso = (int32_t)(root_at - vt_at);
+    memcpy(o.b + root_at, &nso, 4), oset32(&o, 0, (uint32_t)root_at);
+    uint64_t vec_at = oput(&o, NULL, 4 + 4ull * (uint64_t)ne, 4);
+    oset32(&o, vec_at, (uint32_t)ne);
+    // (lineups both mods have: new tables with the items of both)
+    uint64_t *made = calloc((size_t)(ne ? ne : 1), sizeof *made);
+    struct { int k; uint64_t vec; KEnt *items; int ni; } *sub = calloc((size_t)(ne ? ne : 1), sizeof *sub);
+    int nsub = 0;
+    if (r->sub >= 0)
+        for (int k = 0; k < ne; k++) {
+            uint64_t sl[MODS_MAX] = {0};
+            int holders = 0;
+            for (int m = 0; m < n; m++) {
+                if (!lists[m]) continue;
+                uint64_t data = lists[m] + 4;
+                uint32_t cnt = rd32(&in[m], lists[m]);
+                for (uint32_t q = 0; q < cnt; q++) {
+                    KEnt x = {m, fb_deref(&in[m], data + 4ull * q), NULL, 0, 0};
+                    if (x.t && kent(&in[m], x.t, r->key, r->ksize, &x) && kent_same(&e[k], &x, r->ksize)) {
+                        sl[m] = fb_deref(&in[m], fb_field(&in[m], x.t, r->sub));
+                        holders++;
+                        break;
+                    }
+                }
+            }
+            if (holders < 2) continue;
+            KEnt *it;
+            int ni = kcollect(in, n, 0, sl, r->sub_key, 4, &it);
+            uint16_t lvt[6] = {8, 12, 4, 8, 0, 0};  // (a lineup: {0 name, 1 items})
+            uint64_t lvt_at = oput(&o, lvt, 8, 2), lt_at = oput(&o, NULL, 12, 4);
+            int32_t lso = (int32_t)(lt_at - lvt_at);
+            memcpy(o.b + lt_at, &lso, 4);
+            uint64_t iv_at = oput(&o, NULL, 4 + 4ull * (uint64_t)ni, 4);
+            oset32(&o, iv_at, (uint32_t)ni);
+            oset32(&o, lt_at + 8, (uint32_t)(iv_at - (lt_at + 8)));
+            made[k] = lt_at;
+            sub[nsub].k = k, sub[nsub].vec = iv_at, sub[nsub].items = it, sub[nsub].ni = ni, nsub++;
+        }
+    uint64_t at[MODS_MAX];
+    o.n = (o.n + 15) & ~15ull;
+    for (int m = 0; m < n; m++) at[m] = oput(&o, in[m].b, in[m].n, 16);
+    // the root's fields: the list -> the new one; the other offset fields -> the first mod's targets
+    for (int f = 0; 4 + 2 * f < vsz; f++) {
+        uint16_t fo = rd16(&in[0], vt0 + 4 + 2 * (uint64_t)f);
+        if (!fo) continue;
+        uint64_t slot = root_at + fo;
+        if (f == r->list) oset32(&o, slot, (uint32_t)(vec_at - slot));
+        else if (r->root_offs & (1u << f)) oset32(&o, slot, (uint32_t)(at[0] + fb_deref(&in[0], r0 + fo) - slot));
+    }
+    for (int k = 0; k < ne; k++) {
+        uint64_t slot = vec_at + 4 + 4ull * (uint64_t)k;
+        if (made[k]) {
+            oset32(&o, slot, (uint32_t)(made[k] - slot));
+            // (its name: the first holder's string)
+            uint64_t ns = fb_field(&in[e[k].src], e[k].t, r->key);
+            uint64_t target = at[e[k].src] + fb_deref(&in[e[k].src], ns);
+            oset32(&o, made[k] + 4, (uint32_t)(target - (made[k] + 4)));
+        } else oset32(&o, slot, (uint32_t)(at[e[k].src] + e[k].t - slot));
+    }
+    int added_items = 0;
+    for (int q = 0; q < nsub; q++) {
+        for (int i = 0; i < sub[q].ni; i++) {
+            uint64_t slot = sub[q].vec + 4 + 4ull * (uint64_t)i;
+            oset32(&o, slot, (uint32_t)(at[sub[q].items[i].src] + sub[q].items[i].t - slot));
+            added_items += sub[q].items[i].src > 0;
+        }
+        free(sub[q].items);
+    }
+    int added = 0;
+    for (int k = 0; k < ne; k++) added += e[k].src > 0;
+    LOG("[mods] %s merged: %d %s, %d from mods after %s%s\n", rel, ne, r->what, added, who[0], nsub ? " (lineups of several mods joined)" : "");
+    if (added_items) LOG("[mods] %s: %d lineup items from later mods\n", rel, added_items);
+    free(e), free(made), free(sub);
+    out->b = o.b, out->n = o.n;
+    return true;
+}
+static const KeyRule k_za_dressup = {"items", 0, 0, 4, true, 0, -1, -1};
+static const KeyRule k_za_groups = {"groups", 0, 0, 0, false, 0, -1, -1};
+static const KeyRule k_za_ccdatam = {"looks", 0, 0, 0, false, 0, -1, -1};
+static const KeyRule k_za_ccdata = {"variants", 3, 0, 0, false, (1u << 0) | (1u << 1), -1, -1};
+static const KeyRule k_za_trmmt = {"variations", 2, 0, 0, false, 0, -1, -1};
+static const KeyRule k_za_lineups = {"lineups", 0, 0, 0, false, 0, 1, 0};
+static const KeyRule k_pla_dressup = {"dress-up items", 0, 0, 0, false, 0, -1, -1};
+static const KeyRule *key_rule(const char *rel) {
+    if (!strcmp(rel, "world/exl/dress_up_data/dress_up_data/dress_up_data.bin")) return &k_za_dressup;
+    if (!strcmp(rel, "world/exl/dress_up_data/dress_up_group_data/dress_up_group_data.bin")) return &k_za_groups;
+    if (!strcmp(rel, "world/exl/shop/shop_dress_up_lineup/shop_dress_up_lineup.bin")) return &k_za_lineups;
+    if (starts(rel, "ik_chara/savm_pc") && ends(rel, ".ccdatam")) return &k_za_ccdatam;
+    if (starts(rel, "ik_chara/sav_pc/") && ends(rel, ".ccdata")) return &k_za_ccdata;
+    if (starts(rel, "ik_chara/model_pc/") && ends(rel, ".trmmt")) return &k_za_trmmt;
+    if (starts(rel, "bin/chara/table/dressup_table_p") && ends(rel, ".bin")) return &k_pla_dressup;
+    return NULL;
+}
+
 bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
     const ListRule *lr = list_rule(rel);
+    const KeyRule *kr = key_rule(rel);
     bool msg = (starts(rel, "ik_message/") || starts(rel, "bin/message/")) && (ends(rel, ".dat") || ends(rel, ".tbl"));
     bool trpfd = !strcmp(rel, "arc/data.trpfd");
     bool gfpak = ends(rel, ".gfpak");
     bool trscn = starts(rel, "world/") && ends(rel, ".trscn");
-    if (!lr && !msg && !trpfd && !gfpak && !trscn) return false;
+    if (!lr && !kr && !msg && !trpfd && !gfpak && !trscn) return false;
     const char *dirs[MODS_MAX];
     int nd = mod_romfs_dirs(dirs, MODS_MAX);
     if (nd < 2) return false;
@@ -720,6 +892,7 @@ bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
             Blob base = {0};
             bool hb = (lr || gfpak) && g_base_read && g_base_read(rel, &base.b, &base.n);
             if (lr) { Blob o; if ((made = merge_list(rel, a, who, n, hb ? &base : NULL, lr, &o))) remember(rel, o); }
+            else if (kr) { Blob o; if ((made = merge_keyed(rel, a, who, n, kr, &o))) remember(rel, o); }
             else if (trpfd) { Blob o; if ((made = merge_trpfd(a, who, n, &o))) remember(rel, o); }
             else if (trscn) { Blob o; if ((made = merge_trscn(rel, a, who, n, &o))) remember(rel, o); }
             else if (gfpak) { Blob o; if ((made = merge_gfpak(rel, a, who, n, hb ? &base : NULL, &o))) remember(rel, o); }
