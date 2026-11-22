@@ -18,6 +18,8 @@
 #include "../../plugin.h"
 #include "../output_scale.h"
 #include "../renderer.h"
+bool vk_is_blackwell(void);  // (below)
+extern bool g_vk_rtx50_fix_offer;
 
 VkG g_vk;
 static SDL_Window *window;
@@ -317,7 +319,17 @@ static void create_device(void) {
         VkPhysicalDeviceProperties2 dp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
         vkGetPhysicalDeviceProperties2(g_vk.phys, &dp2);
         const char *nb = ENV("LARECOMP_XLAT_NO_BREAK");
-        g_maxwell_no_break = nb ? atoi(nb) != 0 : dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || dp.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
+        // NVIDIA Blackwell (RTX 50 / RTX PRO, device ids 0x2B00-0x2FFF): offered as "RTX 50 crash fix" on the start screen
+        // (settings rtx50_fix, off by default: ~5% slower and 4x the slow frames on an RTX 4090). An RTX 5060 Laptop
+        // (driver 621.24) lost the device in one Z-A city material after the train station, every time; the same shaders
+        // without break played through (the reporter's test, 2026-11-22) - the driver mishandles some breaks out of a
+        // block, beyond the forward BRA form translate.c already writes as an if.
+        bool blackwell = vk_is_blackwell();
+        g_maxwell_no_break = nb ? atoi(nb) != 0
+                                : dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || dp.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+                                      (blackwell && g_settings.rtx50_fix);
+        g_vk_rtx50_fix_offer = blackwell && !g_maxwell_no_break;
+        if (blackwell) LOG("[vk] NVIDIA RTX 50 (Blackwell): RTX 50 crash fix %s\n", g_maxwell_no_break ? "on" : "off (start screen: Options)");
         if (g_maxwell_no_break) LOG("[vk] driver %u (%s): shaders without break\n", (unsigned)dp.driverID, dp.driverName);
         VkPhysicalDeviceVulkan13Features h13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 hf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h13};
@@ -1589,6 +1601,12 @@ int ui_run(void) {
 
 // The GPU for the start screen's recommended settings (runtime/ui/launcher_lg.mm): its name, its VRAM (device-local
 // heaps, GB, rounded) and whether it is integrated (shares the system's memory)
+bool g_vk_rtx50_fix_offer;  // (an RTX 50 card, the fix off: the GPU crash message names it - platform/windows.c)
+bool vk_is_blackwell(void) {  // NVIDIA RTX 50 / RTX PRO Blackwell (the start screen offers the RTX 50 crash fix)
+    static int test = -1;  // (LARECOMP_TEST_BLACKWELL=1: any GPU counts as one - to see the start screen's tick)
+    if (test < 0) test = getenv("LARECOMP_TEST_BLACKWELL") && atoi(getenv("LARECOMP_TEST_BLACKWELL"));
+    return test || (g_vk.props.vendorID == 0x10DE && g_vk.props.deviceID >= 0x2B00 && g_vk.props.deviceID < 0x3000);
+}
 void vk_describe_gpu(char *name, size_t n, int *vram_gb, bool *integrated) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);

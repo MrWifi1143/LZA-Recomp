@@ -33,6 +33,7 @@
 #include "imgui_impl_sdl3.h"
 
 extern "C" void vk_describe_gpu(char *name, size_t n, int *vram_gb, bool *integrated);  // nvn/vulkan/device.c
+extern "C" bool vk_is_blackwell(void);  // (NVIDIA RTX 50: the RTX 50 crash fix offered)
 extern "C" {
 #include "gamesetup.h"
 #include "input_bind.h"
@@ -1020,6 +1021,7 @@ extern "C" void launcher_lg_run(const char *root) {
     int wide_i = g_settings.ultrawide ? 1 : 0;  // (Aspect ratio: 0 16:9, 1 fill the window - nvn/output_scale.c)
     bool experimental = g_settings.experimental;
     bool menu_ptr = g_settings.menu_pointer;  // (Experimental settings: the new menu mouse pointer)
+    bool rtx50 = g_settings.rtx50_fix;  // (RTX 50 cards only: their shaders without break)
     s_ptr_keys = experimental && menu_ptr;
     // Recommended settings for this PC (from Z-A's start screen; by the GPU, the CPU threads and the RAM): shown with an
     // Apply button, and applied at once on a first start (no larecomp.ini yet)
@@ -1067,7 +1069,7 @@ extern "C" void launcher_lg_run(const char *root) {
         res = 0;
         for (int i = 0; i < 6; i++) if (res_lines[i] == d.res_height) res = i;
         full = d.fullscreen, smaa = d.antialias == AA_SMAA, showfps = d.show_fps, realtime = !d.fixed_steps, experimental = d.experimental;
-        menu_ptr = d.menu_pointer, s_ptr_keys = false;
+        menu_ptr = d.menu_pointer, s_ptr_keys = false, rtx50 = d.rtx50_fix;
         wide_i = d.ultrawide ? 1 : 0;
         fps_i = fps_index(d.fps);
         wildb = d.wild_battle, prompts_i = d.button_prompts, smooth_sh = d.shadow_smooth, shcol_i = d.shadow_color, bg_i = d.background, pk_i = d.pkhex_link;
@@ -1210,6 +1212,23 @@ extern "C" void launcher_lg_run(const char *root) {
         }
         s_ptr_keys = experimental && menu_ptr;
         ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+        if (vk_is_blackwell()) {  // (NVIDIA RTX 50 only: nvn/vulkan/device.c g_maxwell_no_break)
+            ImGui::Spacing();
+            ImGui::Checkbox(T("RTX 50 crash fix (experimental)", "Correção de travamento RTX 50 (experimental)"), &rtx50);
+            const char *rh = T("For RTX 50 cards that crash the game (\"device lost\", a GPU crash at the same spot every time): "
+                               "the game's shaders are built another way that NVIDIA's RTX 50 drivers handle. A bit slower, "
+                               "and the first start after changing it rebuilds the shaders. Applies the next time the game starts.",
+                               "Para placas RTX 50 que travam o jogo (\"device lost\", um travamento da GPU sempre no mesmo lugar): "
+                               "os shaders do jogo são montados de outro jeito, que os drivers RTX 50 da NVIDIA aguentam. Um pouco "
+                               "mais lento, e a primeira vez depois de mudar remonta os shaders. Vale a partir da próxima vez que o "
+                               "jogo iniciar.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", rh);
+            ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", rh);
+            ImGui::PopStyleColor();
+            ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+        }
     };
     auto settings_graphics = [&]() {  // (the game's Settings rows of the same names: runtime/hle/pla_options.c)
         const char *const sharp_names[] = {T("Off", "Desligado"), T("Low", "Baixo"), T("Medium", "Médio"), T("High", "Alto")};
@@ -1760,6 +1779,7 @@ extern "C" void launcher_lg_run(const char *root) {
     if (!experimental && fps_i > 2) fps_i = 2;
     g_settings.experimental = experimental;
     g_settings.menu_pointer = menu_ptr;
+    g_settings.rtx50_fix = rtx50;
     g_settings.fps = fps_vals[fps_i >= 0 && fps_i < 7 ? fps_i : 0];
     g_settings.wild_battle = wildb;
     g_settings.show_fps = showfps;
