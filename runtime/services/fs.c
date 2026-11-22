@@ -54,6 +54,7 @@ RT_ON_RESET(fs_reset) {
     ov_meta = NULL, ov_meta_off = ov_meta_size = ov_end = 0;
     npatches = 0;
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
+    mod_romfs_merged_reset();  // (the merged files the overlay served from memory)
     if (romfs_fd >= 0) close(romfs_fd);
     romfs_fd = -1;
     g_save_dir = "save";
@@ -93,7 +94,7 @@ static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
 
 static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-typedef struct { char rel[1024]; char host[1200]; uint64_t size; } NewFile;
+typedef struct { char rel[1024]; char host[1200]; uint64_t size; const uint8_t *mem; } NewFile;  // (mem: merged from several mods)
 
 static void walk_new(const char *root, const char *rel, char **known, int nknown, NewFile **out, int *n, int *cap) {
     char dirp[1200];
@@ -117,6 +118,7 @@ static void walk_new(const char *root, const char *rel, char **known, int nknown
         strlcpy((*out)[*n].rel, r2, sizeof (*out)[*n].rel);
         strlcpy((*out)[*n].host, h2, sizeof (*out)[*n].host);
         (*out)[*n].size = (uint64_t)sb.st_size;
+        (*out)[*n].mem = NULL;
         (*n)++;
     }
     closedir(d);
@@ -201,6 +203,11 @@ static void add_new_files(int fd, const uint64_t *h, const uint8_t *dmeta, uint6
     }
     free(known);
     if (!n) return;
+    for (int i = 0; i < n; i++) {  // (one several mods have: merged - runtime/modmerge.c)
+        const uint8_t *mm;
+        uint64_t ms;
+        if (mod_romfs_merged(nf[i].rel, &mm, &ms)) nf[i].mem = mm, nf[i].size = ms;
+    }
     rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2], dsz0 = dsz, dcap = dsz + 4096;
     uint8_t *dcopy = malloc(dcap), *hcopy = malloc(hsz), *head = malloc(0x50), *dhcopy = malloc(dhsz);
@@ -264,7 +271,7 @@ static void add_new_files(int fd, const uint64_t *h, const uint8_t *dmeta, uint6
         memcpy(hcopy + 4 * bucket, &entry, 4);
         o += 0x20 + ((nl + 3) & ~3u);
         if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
-        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), -1, NULL};
+        ov[ov_n++] = (Overlay){data_at, size, nf[i].mem ? NULL : strdup(nf[i].host), -1, nf[i].mem};
         rom_files[rom_nfiles++] = (RomFile){data_at, size, strdup(nf[i].rel), entry};
         data_at = (data_at + size + 0xF) & ~0xFull;
         added++;
@@ -372,6 +379,19 @@ int fs_rom_edit(const char *path, const void *expect, const void *put, size_t n)
     return 0;
 }
 
+static int g_base_fd = -1;
+static bool base_read(const char *path, uint8_t **data, uint64_t *size) {  // (from the image: rom_files before the sort)
+    for (int i = 0; i < rom_nfiles; i++) {
+        if (strcmp(rom_files[i].path, path)) continue;
+        uint64_t n = rom_files[i].size;
+        if (g_base_fd < 0 || !n || n > (256ull << 20)) return false;
+        uint8_t *b = malloc(n);
+        if (pread(g_base_fd, b, n, (off_t)rom_files[i].off) != (ssize_t)n) { free(b); return false; }
+        *data = b, *size = n;
+        return true;
+    }
+    return false;
+}
 static void rom_index(int fd) {
     uint64_t h[10];
     if (pread(fd, h, sizeof h, 0) != (ssize_t)sizeof h) return;
@@ -401,6 +421,9 @@ static void rom_index(int fd) {
         rom_files[rom_nfiles++] = (RomFile){rom_data_off + data, size, path, (uint32_t)o};
         o += 0x20 + ((namelen + 3) & ~3u);
     }
+    // the game's own copy of a file, for the merge of several mods' copies (runtime/modmerge.c: what a mod changed in a pack)
+    g_base_fd = fd;
+    mod_romfs_merge_base(base_read);
     // A mod (runtime/mods.h): replacement files are served from its folder. The file-meta table is patched
     // (in a copy) to point them at data appended past the end of the image; reads there go to host files.
     for (int i = 0; i < rom_nfiles; i++) {
@@ -408,6 +431,10 @@ static void rom_index(int fd) {
         if (!mod_romfs_override(rom_files[i].path, host, sizeof host)) continue;  // (a mod's file: runtime/mods.h)
         struct stat sb;
         if (stat(host, &sb)) continue;
+        const uint8_t *mm = NULL;
+        uint64_t ms = 0;
+        bool merged = mod_romfs_merged(rom_files[i].path, &mm, &ms);  // (several mods have it: merged, from memory)
+        if (merged) sb.st_size = (off_t)ms;
         if (!ov_meta) {
             ov_meta = malloc(fsz);
             memcpy(ov_meta, fmeta, fsz);
@@ -423,9 +450,9 @@ static void rom_index(int fd) {
         if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
         ov[ov_n].start = ov_end;
         ov[ov_n].size = size;
-        ov[ov_n].path = strdup(host);
+        ov[ov_n].path = merged ? NULL : strdup(host);
         ov[ov_n].fd = -1;
-        ov[ov_n].mem = NULL;
+        ov[ov_n].mem = merged ? mm : NULL;
         ov_n++;
         ov_end = (ov_end + size + 0xF) & ~0xFull;
     }
