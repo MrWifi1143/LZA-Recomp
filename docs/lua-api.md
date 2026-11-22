@@ -1005,7 +1005,9 @@ quest.define{
 writes it; the older Arceus `native = "sub_901"` still works): the quest is an entry of the game's own list too, its
 progress the game's - 1 offered / not taken, 10 x step, 10 x (steps + 1) to hand in, 255 done - with the game's
 banners when it is taken and done (`events`). `id` the entry, `work` (Z-A) the save work its progress lives in,
-`rewards` (Arceus) the game gives the Pokémon and the money too, `tracker` the overlay's panel kept. Per game:
+`rewards` (Arceus) the game gives the Pokémon and the money too, `tracker` the overlay's panel kept, `guide`
+the progress values whose stage the game's own guidance marks (Studio puts a marker zone at each stage's place and
+lists them): the overlay's diamond is left out there (Arceus without the list: every stage; Z-A: none). Per game:
 
 **Z-A: native side missions** (`native = {id, work}`, written by Studio's Quest Builder - "Also list it in the game's
 side missions"): the quest has an entry of its own in the game's side mission list (`ik_event/bin/quest/sub_quest.bin`,
@@ -1015,9 +1017,11 @@ already): 1 not taken (the game's own start value; not listed), 10 x step while 
 10 x (steps + 1) to hand in ("Return to ..."), 255 done (the list's check mark). Taking it shows the game's
 **SIDE MISSION nnn** banner (`Commands.S69260EC87FF78C7B(id)`; A closes it), finishing it the game's **COMPLETE**
 banner with the rewards on it (`S4F4B59D57D004AC8(id)`, display only), then the rewards are given. The tracker panel is
-left out (the game's list says the goal; `native.tracker = true` keeps it); the marker diamond stays, since the game's
-guidance can only point at objects of its own placement data (a step's `marker` in Studio names one: `npc_...`,
-`pos_...`). The work is kept to the quest's state a few times a second, so a quest reset or a save loaded puts the list
+left out (the game's list says the goal; `native.tracker = true` keeps it). The game's guidance points only at
+objects of its placement data, so Studio places a trigger-less zone `pos_lzq_<NNN>_<progress>` at each stage's place
+(a go step's spot, a collect step's first, a character the quest makes, the giver for the hand-in) in
+`placement_data_0.trscn` and points the stage's marker at it (a step's own Map marker - `npc_...`, `pos_...`, `mj_...` -
+wins); those stages are `native.guide` and the overlay's diamond is left out there. The work is kept to the quest's state a few times a second, so a quest reset or a save loaded puts the list
 right. Two mods' side missions are merged by the runtime at load (`runtime/modmerge.c`): each keeps its entry and texts.
 
 **In the game**
