@@ -1415,6 +1415,7 @@ void input_rumble(uint32_t h, const float *v) {
     int m = (int)(h & 1);
     g_vib[m][0] = v[0] > 0 ? (v[0] < 1 ? v[0] : 1) : 0, g_vib[m][1] = v[2] > 0 ? (v[2] < 1 ? v[2] : 1) : 0;
     float lo = g_vib[0][0] > g_vib[1][0] ? g_vib[0][0] : g_vib[1][0], hi = g_vib[0][1] > g_vib[1][1] ? g_vib[0][1] : g_vib[1][1];
+    const float lo_game = lo, hi_game = hi;
     lo *= g_settings.rumble, hi *= g_settings.rumble;  // (Vibration Strength: Settings / larecomp.ini rumble_strength)
     uint16_t l16 = (uint16_t)(lo * 65535.0f), h16 = (uint16_t)(hi * 65535.0f);
     static uint16_t last_l = 1, last_h = 1;
@@ -1423,7 +1424,8 @@ void input_rumble(uint32_t h, const float *v) {
     if (l16 == last_l && h16 == last_h && now - last_t < 150) return;  // (the same again: refreshed now and then)
     last_l = l16, last_h = h16, last_t = now;
     static int logged;
-    if ((l16 || h16) && logged < 5) logged++, LOG("[input] rumble low %.2f high %.2f\n", lo, hi);
+    if ((l16 || h16) && logged < (getenv("LARECOMP_RUMBLE_LOG") ? 400 : 5))
+        logged++, LOG("[input] rumble low %.2f high %.2f (the game's %.2f %.2f x strength %.2f)\n", lo, hi, lo_game, hi_game, g_settings.rumble);
     if (pad) SDL_RumbleGamepad(pad, l16, h16, 250);
 }
 HLE_FUNC("_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE", hid_send_vibration) {
