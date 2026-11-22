@@ -16,6 +16,8 @@
 //                                           stays last). A line two mods both change: the first one's.
 //   Z-A arc/data.trpfd                      {0 [u64 file hash], 1 [pack names], 2 [{0 pack}]}: a file stays in it only
 //                                           when every mod's copy has it (each mod takes out the files it has loose).
+//   Z-A world/**.trscn                      a scene: the first mod's, each placement registry with the rows later mods
+//                                           add (the trigger zones Studio's quests mark their stages with) - by name.
 //   Arceus **.gfpak                         a pack of files (GFLXPACK): the first mod's copy, with each later mod's
 //                                           entries that differ from the game's own (fs.c hands the game's file over:
 //                                           mod_romfs_merge_base) laid in; an entry two mods both changed and that is a
@@ -515,6 +517,127 @@ static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n
     return true;
 }
 
+// ------------------------------------------------------------------ Z-A: scenes (.trscn) - their placement registries
+// A scene: {0 name, 1 label, 4 [entry {0 type, 1 [ubyte] the component's own FlatBuffer, 2 [entry] kids, 3 u64 id}], ...}.
+// A trinity_PlacementRegistry component {.., 1 {0 [row {0 name, ...}]}} holds the field's placed objects' rows (a trigger
+// zone's shape, its variants, its places - Studio's marker zones pos_lzq_...). The first mod's scene, each registry
+// with the rows later mods add (names it doesn't have) - the registry made anew as [its own bytes, the root's row list
+// pointed at a new list][the list][a copy of its bytes][a copy of the later mod's] and laid at the scene file's end, the
+// entry's component pointed there (FlatBuffers offsets point forward: both are past what points at them).
+typedef struct { uint64_t entry, data; uint32_t len; uint64_t id; bool has_id; } Reg;
+static void scene_regs(const Blob *b, uint64_t vec_at, int depth, Reg **out, int *n, int *cap) {
+    uint64_t d;
+    uint32_t c;
+    if (depth > 32 || !vec_at) return;
+    uint64_t v = fb_deref(b, vec_at);
+    if (!v || v + 4 > b->n) return;
+    c = rd32(b, v), d = v + 4;
+    if (d + 4ull * c > b->n) return;
+    for (uint32_t i = 0; i < c; i++) {
+        uint64_t t = fb_deref(b, d + 4ull * i);
+        if (!t || t + 4 > b->n) continue;
+        const char *ty;
+        uint32_t tl;
+        uint64_t dv = fb_deref(b, fb_field(b, t, 1));
+        if (fb_str(b, fb_field(b, t, 0), &ty, &tl) && tl == 25 && !memcmp(ty, "trinity_PlacementRegistry", 25) && dv && dv + 4 <= b->n &&
+            dv + 4 + rd32(b, dv) <= b->n) {
+            if (*n == *cap) *cap = *cap ? *cap * 2 : 64, *out = realloc(*out, sizeof **out * (size_t)*cap);
+            uint64_t ia = fb_field(b, t, 3);
+            (*out)[(*n)++] = (Reg){t, dv + 4, rd32(b, dv), ia ? rd64(b, ia) : 0, ia != 0};
+        }
+        scene_regs(b, fb_field(b, t, 2), depth + 1, out, n, cap);
+    }
+}
+// a registry's rows: where its list is (the root's table 1, field 0), each row's table and name
+static bool reg_rows(const Blob *r, uint64_t *slot, uint64_t *data, uint32_t *count) {
+    uint64_t t1 = fb_deref(r, fb_field(r, fb_root(r), 1));
+    if (!t1) return false;
+    *slot = fb_field(r, t1, 0);
+    return *slot && fb_vec(r, t1, 0, data, count);
+}
+static bool merge_trscn(const char *rel, Blob *in, const char *const *who, int n, Blob *out) {
+    Reg *ra = NULL;
+    int na = 0, ca = 0;
+    scene_regs(&in[0], fb_field(&in[0], fb_root(&in[0]), 4), 0, &ra, &na, &ca);
+    if (!na) { free(ra); return false; }
+    Blob *cur = calloc((size_t)na, sizeof *cur);  // (each registry as merged so far: NULL its own)
+    int rows_added = 0;
+    for (int m = 1; m < n; m++) {
+        Reg *rb = NULL;
+        int nb = 0, cb = 0;
+        scene_regs(&in[m], fb_field(&in[m], fb_root(&in[m]), 4), 0, &rb, &nb, &cb);
+        if (nb != na) LOG("[mods] %s of %s: %d placement registries, %s's has %d - matched by place\n", rel, who[m], nb, who[0], na);
+        for (int k = 0; k < na && k < nb; k++) {
+            if (ra[k].has_id && rb[k].has_id && ra[k].id != rb[k].id) continue;
+            Blob a = cur[k].b ? cur[k] : (Blob){in[0].b + ra[k].data, ra[k].len};
+            Blob b = {in[m].b + rb[k].data, rb[k].len};
+            uint64_t as, ad, bs, bd;
+            uint32_t ac, bc;
+            if (!reg_rows(&a, &as, &ad, &ac) || !reg_rows(&b, &bs, &bd, &bc)) continue;
+            uint64_t *add = malloc(8ull * (bc ? bc : 1));
+            uint32_t nadd = 0;
+            for (uint32_t i = 0; i < bc; i++) {
+                uint64_t t = fb_deref(&b, bd + 4ull * i);
+                const char *nm;
+                uint32_t nl;
+                if (!t || !fb_str(&b, fb_field(&b, t, 0), &nm, &nl)) continue;
+                bool have = false;
+                for (uint32_t j = 0; j < ac && !have; j++) {
+                    uint64_t u = fb_deref(&a, ad + 4ull * j);
+                    const char *an;
+                    uint32_t al;
+                    have = u && fb_str(&a, fb_field(&a, u, 0), &an, &al) && al == nl && !memcmp(an, nm, nl);
+                }
+                if (!have) add[nadd++] = t;
+            }
+            if (!nadd) { free(add); continue; }
+            uint64_t vec = (a.n + 3) & ~3ull, cpa = (vec + 4 + 4ull * (ac + nadd) + 15) & ~15ull, cpb = (cpa + a.n + 15) & ~15ull;
+            uint64_t size = cpb + b.n;
+            uint8_t *o = calloc(1, (size_t)size);
+            memcpy(o, a.b, a.n);
+            uint32_t rel32 = (uint32_t)(vec - as), cnt = ac + nadd;
+            memcpy(o + as, &rel32, 4);  // (the rows' list: the new one)
+            memcpy(o + vec, &cnt, 4);
+            for (uint32_t j = 0; j < ac; j++) {
+                uint64_t slot = vec + 4 + 4ull * j, t = fb_deref(&a, ad + 4ull * j);
+                rel32 = (uint32_t)(cpa + t - slot);
+                memcpy(o + slot, &rel32, 4);
+            }
+            for (uint32_t j = 0; j < nadd; j++) {
+                uint64_t slot = vec + 4 + 4ull * (ac + j);
+                rel32 = (uint32_t)(cpb + add[j] - slot);
+                memcpy(o + slot, &rel32, 4);
+            }
+            memcpy(o + cpa, a.b, a.n), memcpy(o + cpb, b.b, b.n);
+            free(cur[k].b);
+            cur[k] = (Blob){o, size};
+            rows_added += (int)nadd;
+            free(add);
+        }
+        free(rb);
+    }
+    bool any = false;
+    uint64_t size = in[0].n;
+    for (int k = 0; k < na; k++) if (cur[k].b) any = true, size = ((size + 4 + 15) & ~15ull) + cur[k].n;
+    if (!any) { free(ra), free(cur); return false; }
+    uint8_t *o = calloc(1, (size_t)size + 64);
+    memcpy(o, in[0].b, in[0].n);
+    uint64_t end = in[0].n;
+    for (int k = 0; k < na; k++) {
+        if (!cur[k].b) continue;
+        uint64_t at = ((end + 4 + 15) & ~15ull) - 4;  // (the length, then the bytes 16-aligned: a nested FlatBuffer)
+        uint32_t len = (uint32_t)cur[k].n, rel32 = (uint32_t)(at - fb_field(&in[0], ra[k].entry, 1));
+        memcpy(o + at, &len, 4), memcpy(o + at + 4, cur[k].b, cur[k].n);
+        memcpy(o + fb_field(&in[0], ra[k].entry, 1), &rel32, 4);
+        end = at + 4 + cur[k].n;
+        free(cur[k].b);
+    }
+    out->b = o, out->n = end;
+    LOG("[mods] %s merged: %d placement rows from mods after %s\n", rel, rows_added, who[0]);
+    free(ra), free(cur);
+    return true;
+}
+
 // ------------------------------------------------------------------ the merged files, made once per boot
 typedef struct { char rel[512]; Blob b; } Merged;
 static Merged *g_merged;
@@ -561,7 +684,8 @@ bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
     bool msg = (starts(rel, "ik_message/") || starts(rel, "bin/message/")) && (ends(rel, ".dat") || ends(rel, ".tbl"));
     bool trpfd = !strcmp(rel, "arc/data.trpfd");
     bool gfpak = ends(rel, ".gfpak");
-    if (!lr && !msg && !trpfd && !gfpak) return false;
+    bool trscn = starts(rel, "world/") && ends(rel, ".trscn");
+    if (!lr && !msg && !trpfd && !gfpak && !trscn) return false;
     const char *dirs[MODS_MAX];
     int nd = mod_romfs_dirs(dirs, MODS_MAX);
     if (nd < 2) return false;
@@ -597,6 +721,7 @@ bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
             bool hb = (lr || gfpak) && g_base_read && g_base_read(rel, &base.b, &base.n);
             if (lr) { Blob o; if ((made = merge_list(rel, a, who, n, hb ? &base : NULL, lr, &o))) remember(rel, o); }
             else if (trpfd) { Blob o; if ((made = merge_trpfd(a, who, n, &o))) remember(rel, o); }
+            else if (trscn) { Blob o; if ((made = merge_trscn(rel, a, who, n, &o))) remember(rel, o); }
             else if (gfpak) { Blob o; if ((made = merge_gfpak(rel, a, who, n, hb ? &base : NULL, &o))) remember(rel, o); }
             else {
                 Blob od, ot;

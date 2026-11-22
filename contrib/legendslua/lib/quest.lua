@@ -451,7 +451,9 @@ local function native_norm(d)  -- (the quest's native table in the one shape; ni
   if type(n) == "string" then n = {id = n} end
   if type(n) ~= "table" or type(n.id) ~= "string" or n.id == "" then return nil end
   if ZA and type(n.work) ~= "string" then return nil end  -- (Z-A: the save work is where its progress lives)
-  return {id = n.id, work = n.work, tracker = n.tracker == true or d.tracker == true,
+  local guide  -- (the stages the game's own guidance marks: {[10] = true, ...}; nil: Arceus every stage, Z-A none)
+  if type(n.guide) == "table" then guide = {} for _, v in ipairs(n.guide) do guide[v] = true end end
+  return {id = n.id, work = n.work, tracker = n.tracker == true or d.tracker == true, guide = guide,
           events = ZA and n.events ~= false or (not ZA and n.events == true), rewards = not ZA and n.rewards == true}
 end
 local function native_id(q) return q.nat and q.nat.id end
@@ -460,6 +462,12 @@ local function native_value(q, r)  -- (the stage the entry shows for where the q
   if r.s == "done" then return 255 elseif r.s == "ready" then return 10 * (#q.def.steps + 1)
   elseif r.s == "active" then return 10 * (r.step or 1) end
   return 1
+end
+local function guided(q, r)  -- (the game's own guidance marks where the quest is now: the overlay's diamond not needed)
+  local n = q.nat
+  if not n then return false end
+  if n.guide then return n.guide[native_value(q, r)] == true end
+  return not ZA
 end
 local QL = "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList()"
 local EXEC = "AppCommand.ExecuteEventCommand(FnvHash64.new(%q), FnvHash64.new(\"\"), %s)"
@@ -754,12 +762,12 @@ local function tracker_draw()
   if q and show_tracker and not talk then
     local r = state(q)
     -- a native quest: the game's list (and Arceus' field tracker) says the goal - no panel of ours unless native.tracker.
-    -- The diamond: Arceus' guidance markers show the way (Studio puts one per stage); Z-A's guidance points only at
-    -- objects of the game's own placement data, and the quest's characters and places aren't any - it stays there.
-    -- The collect spots' sparkles stay in both (the game marks only the first spot)
+    -- The diamond: left out where the game's own guidance marks the stage (Studio places a marker zone per stage with a
+    -- place - Arceus pos_<area>_lzq_..., Z-A pos_lzq_<NNN>_<progress> - and lists them in native.guide; an Arceus quest
+    -- without the list: every stage). The collect spots' sparkles stay in both (the game marks only the first spot)
     local n = q.nat
     local panel = not n or n.tracker
-    local diamond = not n or n.tracker or ZA
+    local diamond = not n or n.tracker or not guided(q, r)
     if r.s == "active" or r.s == "ready" then
       if diamond then
         local t, person = q:target()
