@@ -16,7 +16,9 @@
 //   program with more than 2% of the draws (scenery, characters, terrain) or a full-screen pass - and none at all when
 //   such a program was there both times (the crash may be in it); at most 3 from one pair of crashes, 8 in all; a
 //   skipped program that turns out to be common (> 2% of a frame's draws for 30 frames) is drawn again and leaves
-//   the list. Entries belong to one GPU + driver version: a driver update clears the list.
+//   the list. Except a program that was ALONE on the GPU at two exact crashes (nothing else it could be): skipped up
+//   to 10% of the draws (not full-screen), and kept up to 10% ("sole" in the note) - a missing effect beats a crash
+//   every time (an RTX 5060 Laptop at the Z-A intro, 2026-11-22: one city material, 3.4% of the draws, twice). Entries belong to one GPU + driver version: a driver update clears the list.
 // Switches: LARECOMP_GPUCRASH_RESET=1 deletes the note (deleting gpucrash.json does the same), LARECOMP_GPU_AUTOSKIP=0
 // keeps the list but draws everything, LARECOMP_GPUDIAG=0 turns it all off, LARECOMP_GPUDIAG_DRAWMARKS=0/1 forces the
 // per-draw checkpoints, LARECOMP_GPUDIAG_ISOLATE=0 no one-at-a-time drawing, LARECOMP_GPUDIAG_CLEAN_MIN=<minutes> the
@@ -119,7 +121,7 @@ static struct {
     int64_t armed_at;
     GdCrash crash[MAX_CRASH];
     int ncrash;
-    struct { uint64_t key; char name[48]; } skip[MAX_SKIP];
+    struct { uint64_t key; char name[48]; uint8_t sole; } skip[MAX_SKIP];  // (sole: alone at two exact crashes)
     int nskip;
 } note;
 static uint32_t cur_vendor, cur_device, cur_driver;
@@ -182,6 +184,8 @@ static void note_read(void) {
             if (k) {
                 note.skip[note.nskip].key = k;
                 snprintf(note.skip[note.nskip].name, sizeof note.skip[0].name, "%.*s", (int)(e - p - 1), p + 1);
+                const char *so = field(line, "sole");
+                note.skip[note.nskip].sole = so && atoi(so) != 0;
                 note.nskip++;
             }
             continue;
@@ -210,7 +214,9 @@ static void note_write(void) {
     }
     fprintf(f, "  ],\n  \"skip\": [\n");
     for (int i = 0, first = 1; i < note.nskip; i++)
-        if (!skip_removed[i]) fprintf(f, "%s    {\"skip_program\": \"%s\"}", first ? "" : ",\n", note.skip[i].name), first = 0;
+        if (!skip_removed[i])
+            fprintf(f, "%s    {\"skip_program\": \"%s\"%s}", first ? "" : ",\n", note.skip[i].name, note.skip[i].sole ? ", \"sole\": 1" : ""),
+                first = 0;
     fprintf(f, "\n");
     fprintf(f, "  ]\n}\n");
     fclose(f);
@@ -390,7 +396,7 @@ void gd_frame(uint64_t draws_total) {
         for (int i = 0; i < note.nskip; i++) tries += skip_tries[i];
         uint64_t all = drawn + tries;
         for (int i = 0; i < note.nskip; i++) {
-            if (skip_active[i] && all >= 200 && skip_tries[i] * 50 > all) {
+            if (skip_active[i] && all >= 200 && skip_tries[i] * (note.skip[i].sole ? 10 : 50) > all) {  // (2%; sole 10%)
                 if (++skip_common_frames[i] == 30) {
                     skip_active[i] = false, skip_removed[i] = true;
                     LOG("[vk] program %s is %.1f%% of the draws - too common to skip: drawn again (and off the skip list)\n",
@@ -580,10 +586,30 @@ void gd_device_lost(const char *fault) {
     // a common (> 2% of the draws) or full-screen program was there both times - the crash may be in that one, and the
     // others only drawn next to it (the same pass, the same order); not when more than 3 are left (not sure which).
     uint64_t cand[CRASH_KEYS];
+    uint8_t cand_sole[CRASH_KEYS];
     int ncand = 0;
     for (int k = 0; k < note.ncrash; k++) {
         const GdCrash *e = &note.crash[k];
         if (!precise && !e->precise) continue;
+        // alone on the GPU at both, both exact: it is that program (common or not - up to 10%, never full-screen)
+        if (precise && e->precise && nh == 1 && c->n == 1 && e->n == 1 && e->keys[0] == c->keys[0]) {
+            if (hit[0].info & GD_I_FULL)
+                LOG("[vk] program %s was alone on the GPU at two crashes, but it is a full-screen pass: not skipped\n", c->names[0]);
+            else if (SHARE(&hit[0]) > 10.0)
+                LOG("[vk] program %s was alone on the GPU at two crashes, but it is %.1f%% of the draws: not skipped\n", c->names[0],
+                    SHARE(&hit[0]));
+            else {
+                bool dup = gd_skip_lookup(c->keys[0]) != 0;
+                for (int j = 0; j < ncand; j++) dup |= cand[j] == c->keys[0];
+                if (!dup && ncand < CRASH_KEYS) {
+                    if (SHARE(&hit[0]) > 2.0)
+                        LOG("[vk] program %s was alone on the GPU at two crashes: skipped though it is %.1f%% of the draws (what it draws "
+                            "will be missing)\n", c->names[0], SHARE(&hit[0]));
+                    cand_sole[ncand] = 1, cand[ncand++] = c->keys[0];
+                }
+            }
+            continue;
+        }
         uint64_t both[CRASH_KEYS];
         int nb = 0;
         bool guarded = false;
@@ -609,12 +635,13 @@ void gd_device_lost(const char *fault) {
         for (int i = 0; i < nb; i++) {
             bool dup = gd_skip_lookup(both[i]) != 0;
             for (int j = 0; j < ncand; j++) dup |= cand[j] == both[i];
-            if (!dup && ncand < CRASH_KEYS) cand[ncand++] = both[i];
+            if (!dup && ncand < CRASH_KEYS) cand_sole[ncand] = 0, cand[ncand++] = both[i];
         }
     }
     note.ncrash++;
     for (int i = 0; i < ncand && note.nskip < MAX_SKIP; i++) {
         note.skip[note.nskip].key = cand[i];
+        note.skip[note.nskip].sole = cand_sole[i];
         prog_name(cand[i], note.skip[note.nskip].name, sizeof note.skip[0].name);
         LOG("[vk] program %s crashed the GPU twice on driver %s: skipped from now on\n", note.skip[note.nskip].name, cur_drv);
         note.nskip++;
