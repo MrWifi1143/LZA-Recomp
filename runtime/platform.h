@@ -54,6 +54,9 @@ void plat_thread_realtime(uint64_t period_ns);  // periodic timing thread (vsync
 
 // ---- process
 void plat_init(void);                                // first thing in main()
+// A new start's log (fd) begins with the end of the last run's (moved to prev_path) and a line marking the new start
+// (runtime/logfile.c); returns where this run's own lines begin in it
+long long plat_log_carry_over(int fd, const char *prev_path);
 bool plat_exe_path(char *buf, size_t size);
 void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure
 #if defined(_WIN32) || defined(__linux__)
