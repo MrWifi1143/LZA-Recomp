@@ -762,12 +762,14 @@ local function tracker_draw()
   if q and show_tracker and not talk then
     local r = state(q)
     -- a native quest: the game's list (and Arceus' field tracker) says the goal - no panel of ours unless native.tracker.
-    -- The diamond: left out where the game's own guidance marks the stage (Studio places a marker zone per stage with a
-    -- place - Arceus pos_<area>_lzq_..., Z-A pos_lzq_<NNN>_<progress> - and lists them in native.guide; an Arceus quest
-    -- without the list: every stage). The collect spots' sparkles stay in both (the game marks only the first spot)
+    -- The diamond: left out where the game's own guidance marks the stage in the field (Arceus: Studio places a marker
+    -- zone per stage with a place, pos_<area>_lzq_..., listed in native.guide - without the list: every stage). Z-A's
+    -- zones (pos_lzq_<NNN>_<progress>) put the game's marker on the map and the minimap only - its field marker never
+    -- showed for them (2026-11-22, two zone shapes) - so the diamond stays there. The collect spots' sparkles stay in
+    -- both (the game marks only the first spot)
     local n = q.nat
     local panel = not n or n.tracker
-    local diamond = not n or n.tracker or not guided(q, r)
+    local diamond = not n or n.tracker or ZA or not guided(q, r)
     if r.s == "active" or r.s == "ready" then
       if diamond then
         local t, person = q:target()
