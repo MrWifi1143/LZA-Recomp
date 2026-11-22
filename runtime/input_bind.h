@@ -51,6 +51,7 @@ int bind_label_family(void);                   // the connected controller's fam
 void bind_reset(int dev);
 bool bind_is_default(int dev);
 bool bind_is_default_slot(int dev, int slot);
+int bind_pad_default(int slot);  // (the controller button a Switch button has by default: by position)
 
 // "Click a binding, then press": begun from the UI; the next press (any thread's SDL event) is taken. Escape cancels,
 // as does BIND_CAPTURE_MS without a press. On a conflict the two inputs swap.

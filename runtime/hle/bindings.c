@@ -130,6 +130,8 @@ void bind_reset(int dev) {
     result(5, dev, -1, -1);
 }
 
+int bind_pad_default(int slot) { return slot >= 0 && slot < BIND_PAD_COUNT ? k_def_pad[slot] : -1; }
+
 bool bind_is_default(int dev) {
     int n;
     const int16_t *t = dev_table(dev, &n);

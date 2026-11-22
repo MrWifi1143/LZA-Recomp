@@ -613,6 +613,21 @@ int gameui_text(const char *layout, const char *pane, char *out, int cap) {
     return layout && pane ? ask(1, layout, pane, out, cap) : -1;
 }
 
+// A layout of that name on screen: calculated in the last two frames, its root pane visible and not see-through
+// (runtime/hle/input.c: the battle's move palette)
+bool gameui_layout_shown(const char *name) {
+    uint64_t now = renderer_present_count();
+    bool shown = false;
+    pthread_mutex_lock(&g_lay_lock);
+    for (int i = 0; i < NLAY && !shown; i++) {
+        Lay *l = &g_lay[i];
+        if (!l->lay || !l->root || l->frame + 2 < now || strcmp(l->lname, name) || !addr_ok(l->root)) continue;
+        shown = (b8(l->root)[0x58] & 1) && b8(l->root)[0x59];
+    }
+    pthread_mutex_unlock(&g_lay_lock);
+    return shown;
+}
+
 int gameui_layouts(char *out, int cap) {
     if (!out || cap < 2) return 0;
     out[0] = 0;

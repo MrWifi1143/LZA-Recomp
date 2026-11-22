@@ -30,6 +30,8 @@ enum {
 _Static_assert(BTN_DOWN == BIND_DOWN && BTN_ZL == BIND_ZL, "bindings follow the button bits");
 
 static _Atomic uint64_t key_buttons, pad_buttons;
+static _Atomic uint64_t pad_face_pos;
+uint64_t input_face_by_position(uint64_t b);  // the controller's A / B / X / Y by position (their default buttons), whatever they are bound to
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
 static uint8_t keys_down[BIND_KEYCODE_COUNT];  // (keys, then the mouse buttons: BIND_MOUSE_*)
 static SDL_Gamepad *pad;
@@ -105,6 +107,12 @@ static void recompute_pad(void) {
     uint64_t b = 0;
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;
+    uint64_t pos = 0;
+    for (int i = BTN_A; i <= BTN_Y; i++) {
+        int h = bind_pad_default(i);
+        if (h >= 0 && h < PADB_HOST_COUNT && (host >> h & 1)) pos |= 1ull << i;
+    }
+    pad_face_pos = pos;
     pad_buttons = b;
     if (!pad || host_test || user_off) {  // (a test's simulated stick drift goes through the dead zone too)
         int32_t tx = test_lx, ty = test_ly;
@@ -849,7 +857,8 @@ void input_frame(uint64_t frame) {
     extern void scriptinput_live_poll(uint64_t frame);  // (testing: <live>/sdl - window events, hle/scriptinput.c)
     scriptinput_live_poll(frame);
     {   // LARECOMP_LIVE=<dir> (testing): steered while it runs - lines appended to <dir>/cmd, "<frames> <keys>" with keys
-        // LARECOMP_INPUT's names joined by '+' (A, STICK_UP, STICK_45 = left stick at 45 degrees, RSTICK_LEFT...; "-": none),
+        // LARECOMP_INPUT's names joined by '+' (A, STICK_UP, STICK_45 = left stick at 45 degrees, RSTICK_LEFT...; H_south and
+        // the like: a controller button by position, through the bindings; "-": none),
         // run one after another; <dir>/state says the frame and what's left (screenshots: <dir>/shot, nvn/vulkan/device.c)
         static const char *dir = (const char *)1;
         if (dir == (const char *)1) dir = getenv("LARECOMP_LIVE");
@@ -899,6 +908,7 @@ void input_frame(uint64_t frame) {
                 }
             }
             uint64_t b = 0;
+            uint32_t hb = 0;
             int32_t lx = 0, ly = 0, rx = 0, ry = 0;
             static const char *const nm[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
                                              "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
@@ -922,7 +932,12 @@ void input_frame(uint64_t frame) {
                         lx = (int32_t)lround(cos(r) * 14000), ly = (int32_t)lround(sin(r) * 14000);
                     }
                     for (int i = 0; i < 16; i++) if (!strcmp(t, nm[i])) b |= 1ull << i;
+                    if (!strncmp(t, "H_", 2)) { int h = bind_pad_from_name(t + 2); if (h >= 0) hb |= 1u << h; }
                 }
+            }
+            {   // ("H_<button by position>", e.g. H_south: the controller's own button, through the bindings)
+                static uint32_t live_host;
+                if (hb != live_host && !host_test) live_host = hb, test_pad = hb, recompute_pad();
             }
             static uint64_t last_state;
             if (dir && frame - last_state >= 30) {
@@ -1051,6 +1066,15 @@ scripted:;
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
+// The buttons as the game gets them (b) with the controller's A / B / X / Y by position: where they sit on a Switch
+// controller, whatever they are bound to - with confirm and cancel swapped (a PlayStation layout) the battle's moves
+// keep their places (battle_moves_by_position, below). Other sources (keyboard, scripts) stay as they are.
+uint64_t input_face_by_position(uint64_t b) {
+    const uint64_t F = 1ull << BTN_A | 1ull << BTN_B | 1ull << BTN_X | 1ull << BTN_Y;
+    uint64_t bound = pad_buttons & F, pos = pad_face_pos;
+    if (bound == pos || (b & bound) != bound) return b;  // (nothing moved, or the controller's buttons didn't reach the game)
+    return (b & ~F) | ((key_buttons | plugin_buttons | script_buttons) & b & F) | pos;
+}
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
 uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | plugin_buttons) | script_buttons; }
 
@@ -1107,6 +1131,35 @@ bool input_replay_text(char *out, int cap) {
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static uint32_t npad_id_used(uint32_t *style);  // (below: which controller the player has)
 
+// Battles with a PlayStation layout (confirm / cancel swapped in the controller bindings - Cross confirms): locked on
+// (ZL held) with the move palette up (layout btl_app_waza_00, runtime/hle/gameui.c), A / B / X / Y are the four
+// moves, each drawn where its button sits on the controller - so there they go by position (input_face_by_position),
+// the button next to a move uses that move. Everywhere else the bindings stand. Suggested on Discord.
+// LARECOMP_ZA_MOVES_BY_POSITION=0: off; LARECOMP_ZA_MOVES_LOG=1: each change logged.
+static uint64_t battle_moves_by_position(uint64_t b) {
+    static int on = -1, log;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_ZA_MOVES_BY_POSITION");
+        on = !e || atoi(e) != 0, log = getenv("LARECOMP_ZA_MOVES_LOG") != NULL;
+    }
+    extern bool gameui_layout_shown(const char *name);
+    static bool last_pal, last_zl;
+    static uint64_t last_out = ~0ull;
+    bool zl = b >> BTN_ZL & 1, pal = on && (zl || log) && gameui_layout_shown("btl_app_waza_00");
+    uint64_t out = zl && pal ? input_face_by_position(b) : b;
+    if (log && (pal != last_pal || zl != last_zl || (out != b && out != last_out)))
+        LOG("[moves] ZL %d palette %d: buttons %#llx -> %#llx\n", zl, pal, (unsigned long long)b, (unsigned long long)out);
+    if (log && zl && !last_zl) {  // (the layouts on screen as ZL goes down)
+        extern int gameui_layouts(char *out, int cap);
+        static char lays[4096];
+        gameui_layouts(lays, sizeof lays);
+        for (char *t = lays; *t; t++) if (*t == '\n') *t = ' ';
+        LOG("[moves] layouts: %s\n", lays);
+    }
+    last_pal = pal, last_zl = zl, last_out = out;
+    return out;
+}
+
 static void fill_state(Cpu *c) {
     uint8_t *s = (uint8_t *)(uintptr_t)c->x[0];
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[1];
@@ -1162,6 +1215,7 @@ static void fill_state(Cpu *c) {
         void world_input_filter(uint64_t *b, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
         if (!menu) world_input_filter(&b, &lx, &ly, &rx, &ry);
     }
+    if (!menu) b = battle_moves_by_position(b);
     // stick directions also appear as buttons (bits 16-23)
     if (lx < -16000) b |= 1ull << 16;
     if (ly > 16000) b |= 1ull << 17;
