@@ -39,6 +39,8 @@ bool mod_romfs_override(const char *path, char *out, size_t cap);
 // mod_romfs_merged_reset); false: not such a file, or only one mod has it - mod_romfs_override's copy then.
 bool mod_romfs_merged(const char *path, const uint8_t **data, uint64_t *size);
 void mod_romfs_merged_reset(void);
+// The game's own copy of a file, for the merge (Arceus' fs.c hands it over; Z-A: not used - its lists need none)
+void mod_romfs_merge_base(bool (*read)(const char *path, uint8_t **data, uint64_t *size));
 // The language whose texts a mod replaces (its romfs/bin/message/<language>/), as a language code ("en-US"), or NULL
 // (none, or several).
 const char *mod_language(const char *name);

@@ -1077,7 +1077,10 @@ load the request's progress is set quietly to match the quest (`SetProgress`).
 Not done: Pokémon / money rows drawn in the rewards box - the box's text rows (kind `0xf01ae79b0514be34`) work only with
 the game's own reward labels (a label of ours crashed the list; `msg_questlist_sub_reward_question` draws "???"). The
 Missions & Requests list stays hidden until the story turns it on (`FSYS_QUEST_MENU_DISABLE`, phase 12000); the field
-tracker works before that. Mods' request lists don't merge (one mod with native quests at a time). A battle step
+tracker works before that. Several mods with native quests at once: the runtime merges their copies of the request
+list, poke_add.bin, the event scripts' list, the message files and the field pack with the marker zones
+(`runtime/modmerge.c` - by name; a request numbered as one already in gets the next number); Studio names a quest's
+request `sub_9NN` from the mod's name and the quest's id, and its zones `pos_<area>_lzq_<name>_N`. A battle step
 counts a battle run from as done too (the game keeps no result a script can read). A shiny reward Pokémon has no
 preset field: then the library gives the Pokémon and the money.
 
