@@ -178,7 +178,7 @@ static const Row k_rows[] = {
     {"Mouse Horizontal", "Choose which way the camera turns when you move the mouse left and right.", CHOICE, 2,
      {"Regular", "Inverted"}, get_minvx, set_minvx},
     {"Stick Dead Zone", "Choose how far a controller's sticks must move before they count.", BAR10, 0, {0}, get_dz, set_dz},
-    {"Vibration Strength", "Choose how strongly a controller vibrates. The game's Controller Rumble option turns it off.",
+    {"Vibration Strength", "Choose how strongly a controller vibrates. At 0 it doesn't vibrate at all.",
      BAR10, 0, {0}, get_rumb, set_rumb},
     {"Master Volume", "Adjust the volume of all of the game's sound.", BAR10, 0, {0}, get_vol, set_vol},
     {"PKHeX Link", "Let PKHeX's LiveHeX plugin edit your boxes as you play, from this PC or your network.",
@@ -519,8 +519,9 @@ static int trace_hook(Cpu *c, uint64_t addr) {
     float s0;
     memcpy(&s0, &c->v[0], 4);
     extern uint64_t renderer_present_count(void);
-    LOG("[opttrace] %llx from %llx x0 %llx x1 %llx x2 %llx x3 %llx s0 %g @%llu bt%s\n", (unsigned long long)addr, (unsigned long long)c->x[30],
-        (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)c->x[3], s0,
+    LOG("[opttrace] %llx from %llx x0 %llx x1 %llx x2 %llx x3 %llx x4 %llx x5 %llx s0 %g @%llu bt%s\n", (unsigned long long)addr, (unsigned long long)c->x[30],
+        (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)c->x[3],
+        (unsigned long long)c->x[4], (unsigned long long)c->x[5], s0,
         (unsigned long long)renderer_present_count(), bt);
     return 0;
 }

@@ -848,6 +848,18 @@ void input_frame(uint64_t frame) {
             static uint64_t until;
             static bool active;
             char path[1100], line[160];
+            {   // (<dir>/rumble "<low> <high>": a vibration as the game sends one, both sides - the strength test)
+                snprintf(path, sizeof path, "%s/rumble", dir);
+                FILE *r = fopen(path, "r");
+                float lo = 0, hi = 0;
+                if (r && fscanf(r, "%f %f", &lo, &hi) == 2) {
+                    void input_rumble(uint32_t h, const float *v);
+                    const float v[4] = {lo, 160, hi, 320};
+                    LOG("[input] test vibration %.2f %.2f\n", lo, hi);
+                    input_rumble(0, v), input_rumble(1, v);
+                }
+                if (r) fclose(r), remove(path);
+            }
             snprintf(path, sizeof path, "%s/cmd", dir);
             FILE *f = fopen(path, "r");
             if (f) {
