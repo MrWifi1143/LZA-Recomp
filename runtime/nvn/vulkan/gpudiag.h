@@ -60,6 +60,7 @@ void gd_device_lost(const char *fault);
 void gd_frame(uint64_t draws_total);  // each present (the skip list's share guard, the deeper mode's clean timer)
 // The skip list: index + 1 when this program is on it (0: not). gd_skip_hit counts a try and says whether to skip.
 int gd_skip_lookup(uint64_t key);
+int gd_skip_lookup_draw(uint64_t key, uint64_t fs_hash, uint64_t vs_hash);  // (a draw: its program or one of its shaders)
 // The deeper mode: this program was on the GPU at the last crash - drawn in a pass of its own between full barriers
 bool gd_isolate_lookup(uint64_t key);
 bool gd_skip_hit(int idx);
