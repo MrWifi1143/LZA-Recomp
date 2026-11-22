@@ -306,8 +306,16 @@ K.item = {
   talk = function(q, st, r, n)
     if not target_is(q, st, n) then return false end
     n:face_player()
-    if ZA then  -- (Z-A: no reader of the bag's counts found - the step can't check; it takes the player's word)
-      say(q, n, st.lines, function() q:advance() end)
+    if ZA then  -- (Z-A: the bag's count from the runtime - game.work("item:<id>"); an older runtime: the player's word)
+      local key = "item:" .. floor(tonumber(st.item) or 0)
+      local ok, have = pcall(G.game.work, key)
+      if not ok or have == nil then say(q, n, st.lines, function() q:advance() end) return true end
+      if have >= (st.count or 1) then
+        if st.take ~= false then pcall(G.game.work, key, have - (st.count or 1)) end
+        say(q, n, st.lines, function() q:advance() end)
+      else
+        say(q, n, st.missing or fmt("You have %d. Bring me %d.", have, st.count or 1))
+      end
       return true
     end
     busy = true
@@ -418,7 +426,45 @@ function Q:available()
   return true
 end
 local NATIVE = "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(%q), %d)"
+-- ---- Z-A native side missions (Studio's Quest Builder writes them: docs/quests.md). def.native = {id = "sub_0227",
+-- work = "SYS_WORK_QUEST_227"}: the quest's own entry in the game's ik_event/bin/quest/sub_quest.bin (Map > X > Side),
+-- one stage per step. Its progress is that work of the save: 0 not taken (not listed), 10 x step, 10 x (steps + 1)
+-- handing in, 255 done (the list's COMPLETE stamp). The game's banners show when it's taken and done. (Z-A only: the
+-- Arceus request list is the string form of native, below.)
+local function za_native(q) local n = ZA and q.def.native return type(n) == "table" and n.work and n or nil end
+local function za_value(q)
+  local r = state(q)
+  if r.s == "done" then return 255 elseif r.s == "ready" then return 10 * (#q.def.steps + 1)
+  elseif r.s == "active" then return 10 * (r.step or 1) end
+  return nil  -- (not taken: the game's own 1, as every quest of its starts)
+end
+local function za_sync(q)  -- (the save's work follows the quest's state; written only when it differs)
+  local n = za_native(q)
+  if not n then return end
+  local want = za_value(q)
+  local ok, have = pcall(G.game.work, n.work)
+  if want == nil then  -- (not taken: listed only from 10 on - a reset puts back the game's 1)
+    if not (ok and have and have >= 10) then return end
+    want = 1
+  end
+  if ok and have == want then return end
+  local ok2, e = pcall(G.game.work, n.work, want)
+  if not ok2 then report(q, "native work", e) end
+end
+-- the game's banners (accepted / complete) one at a time, when no talk or window is up: game.run waits in them
+local banners = {}
+local BANNER = {start = "Commands.S69260EC87FF78C7B(%q)", done = "Commands.S4F4B59D57D004AC8(%q)"}
+local function za_banner(q, kind, fn) banners[#banners + 1] = {q = q, kind = kind, fn = fn} end
+local function banner_tick()
+  local b = banners[1]
+  if not b or busy or talk or now() < busy_until then return end
+  table.remove(banners, 1)
+  busy = true
+  local function after() busy = false busy_until = now() + 0.5 if b.fn then safe(b.q, "after the banner", b.fn) end end
+  if not b.q.env.game.run(fmt(BANNER[b.kind], za_native(b.q).id), function() after() end) then after() end
+end
 local function native(q, v)  -- (Arceus: the game's own request list entry Studio made for it shows this progress)
+  if za_native(q) then za_sync(q) return end
   if ZA or not q.def.native then return end
   q.env.game.script(fmt(NATIVE, q.def.native, v), function(_, err) if err then report(q, "native request", err) end end)
 end
@@ -437,7 +483,7 @@ function Q:start()
   tracked = self
   begin_step(self, r)
   native(self, 10)
-  G.ui.notify("New quest: " .. self.def.title, 5)
+  if za_native(self) then za_banner(self, "start") else G.ui.notify("New quest: " .. self.def.title, 5) end
   emit("quest_started", self.id, self)
   if #self.def.steps == 0 then self:advance() end
 end
@@ -460,16 +506,19 @@ local function give_rewards(q)
     pcall(G.party.refresh, function() give(5) end)
   end
   if rw.money and rw.money > 0 then
-    if ZA then report(q, "reward money", "Z-A: no money command found - left out")
+    if ZA then  -- (Z-A: the player's money in place - game.work("money"), the runtime's; no game command adds it)
+      local ok, m = pcall(G.game.work, "money")
+      if ok and m then pcall(G.game.work, "money", m + floor(rw.money)) G.ui.notify(fmt("Got %d money", floor(rw.money)), 4)
+      else report(q, "reward money", "Z-A: this runtime has no money value (game.work \"money\")") end
     else q.env.game.script(fmt("Global.GetSaveSystem():Misc():AddGold(%d)", floor(rw.money))) G.ui.notify(fmt("Got %d money", floor(rw.money)), 4) end
   end
 end
 function Q:finish()
   local r = {s = "done"}
   put(self, r)
-  give_rewards(self)
   native(self, 255)
-  G.ui.notify("Quest complete: " .. self.def.title, 6)
+  if za_native(self) then za_banner(self, "done", function() give_rewards(self) end)  -- (the game's COMPLETE, then the rewards)
+  else give_rewards(self) G.ui.notify("Quest complete: " .. self.def.title, 6) end
   emit("quest_done", self.id, self)
   if tracked == self then tracked = nil end
   for name, n in pairs(self.npcs) do  -- (the step characters go; the giver stays unless it asked to go too)
@@ -492,10 +541,12 @@ function Q:advance()
     if self.def.turn_in == false then self:finish() return end
     r.s = "ready"
     put(self, r)
+    za_sync(self)
     G.ui.notify(self.def.title .. ": " .. self:objective(), 5)
     return
   end
   begin_step(self, r)
+  za_sync(self)
   G.ui.notify(self.def.title .. ": " .. self:objective(), 5)
 end
 function Q:talked(n)
@@ -539,7 +590,7 @@ function Q:offer()
     local parts = {}
     for _, it in ipairs(rw.items or {}) do parts[#parts + 1] = fmt("%s x%d", it.name or ("item " .. it.id), it.n or 1) end
     for _, p in ipairs(rw.pokemon or {}) do parts[#parts + 1] = p.name or ("Pokémon #" .. p.species) end
-    if rw.money and rw.money > 0 and not ZA then parts[#parts + 1] = fmt("%d money", rw.money) end
+    if rw.money and rw.money > 0 then parts[#parts + 1] = fmt("%d money", rw.money) end
     if #parts > 0 then w:label("Reward: " .. table.concat(parts, ", ")) end
     w:separator()
     w:button("Accept", function()
@@ -599,17 +650,23 @@ local function tracker_draw()
       local pp = player.pos()
       local near = t and pp and r.s == "ready" and pp:dist(t) < 40  -- (handing in near the giver: their ? says it)
       if t and not near then marker(t + vec(0, person and (ZA and 2.15 or 2.1) or 1.0, 0), nil, C.mark, s, x, y, w, h) end
-      local pw = 400 * s
-      local px, py = x + w - pw - 36 * s, y + 250 * s
-      local obj = q:objective()
-      local tw = pw - 36 * s
-      local _, th = G.draw.text_size(obj, 26 * s, tw)
-      local _, hh = G.draw.text_size(q.def.title, 28 * s, tw)
-      local ph = 30 * s + hh + 10 * s + th + 20 * s
-      G.draw.rect(px, py, pw, ph, C.panel, 14 * s)
-      G.draw.rect(px, py, 6 * s, ph, C.title, 3 * s)
-      G.draw.text(q.def.title, px + 22 * s, py + 14 * s, {size = 28 * s, color = C.title, wrap = tw})
-      G.draw.text(obj, px + 22 * s, py + 24 * s + hh, {size = 26 * s, color = C.text, wrap = tw})
+      -- (Z-A native: the game's side mission list says the goal - no panel of ours, unless native.tracker. The diamond
+      -- stays: the game's guidance points only at objects of its own placement data, and the quest's characters and
+      -- places aren't any)
+      local zn = za_native(q)
+      if not zn or zn.tracker then
+        local pw = 400 * s
+        local px, py = x + w - pw - 36 * s, y + 250 * s
+        local obj = q:objective()
+        local tw = pw - 36 * s
+        local _, th = G.draw.text_size(obj, 26 * s, tw)
+        local _, hh = G.draw.text_size(q.def.title, 28 * s, tw)
+        local ph = 30 * s + hh + 10 * s + th + 20 * s
+        G.draw.rect(px, py, pw, ph, C.panel, 14 * s)
+        G.draw.rect(px, py, 6 * s, ph, C.title, 3 * s)
+        G.draw.text(q.def.title, px + 22 * s, py + 14 * s, {size = 28 * s, color = C.title, wrap = tw})
+        G.draw.text(obj, px + 22 * s, py + 24 * s + hh, {size = 26 * s, color = C.text, wrap = tw})
+      end
       if r.s == "active" then  -- (the spots of a collect step: each one left)
         local st = step_of(q, r)
         if st and st.kind == "collect" then
@@ -689,6 +746,7 @@ local function poll()
     for _, q in ipairs(list) do
       local r = state(q)
       if not q.synced and tick_n > 8 then q.synced = true if q.def.native and r.s ~= "none" then native(q, r.s == "done" and 255 or 10) end end
+      if za_native(q) and tick_n % 20 == 9 then za_sync(q) end  -- (Z-A: the save's work kept to the quest's state - a reload, a save loaded)
       if r.s ~= "done" or (q.giver_spec and not q.giver_spec.leave) then
         if q.giver_spec and not q.npcs[q.giver_spec.name] then npc_of(q, "giver") end
       end
@@ -705,6 +763,7 @@ local function poll()
     end
   end
   if tick_n % 2 == 0 then scan_tick() end
+  if #banners > 0 then banner_tick() end
   local want = want_draw()
   if want and not draw_id then draw_id = G.on("draw", tracker_draw)
   elseif not want and draw_id then G.off(draw_id) draw_id = nil end

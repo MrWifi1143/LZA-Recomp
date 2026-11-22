@@ -220,8 +220,6 @@ void warp_frame(uint64_t frame) {  // (each game frame: runtime/hle/input.c)
 #define WORK_SET 0x700092dca0ull
 static int g_story = -1, g_story_all;
 
-// the mod API's game.work: a work by name, read or written in place in the work manager's maps (above: four unordered_maps
-// of {next, hash, key, i32 value +0x18} keyed by FNV-1a 64 of the name) - 0 when the manager isn't up or has no such work
 // ---- two values the game keeps outside its works, answered by game.work under names of their own (2026-11-22, the
 // quest library's money rewards and item steps; testout/quests/za-native2 - ported 2026-12-06 for teams' rewards, hle/team.c):
 // "money": the player's money. A static table of the save's values (0x20-byte descriptors {u32 id, u32, ptr, entry, ...}

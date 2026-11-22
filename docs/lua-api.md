@@ -251,7 +251,7 @@ off(id)
 | `include("lib/x.lua")` | Runs another file of this mod in its globals and returns what it returns. |
 | `log(...)` / `print(...)` | Writes to the log (`[lua] <mod>: ...`). |
 | `game.name` | `"za"` or `"pla"`. Also `game.dt` (the last frame's seconds), `game.title`, `game.frame()`. |
-| `game.work(name [, value])` | One of the game's own progress values ("works", the numbers its story scripts read and set): its value, or `nil` when the game has none by that name (yet). With `value` it writes it, so be careful: the story reads these. **Z-A**: e.g. `"SYS_WORK_PHASE"`. **Arceus**: e.g. `"WPHA_STORY"`, and its flags as `"flag:<name>"` (0 / 1). |
+| `game.work(name [, value])` | One of the game's own progress values ("works", the numbers its story scripts read and set): its value, or `nil` when the game has none by that name (yet). With `value` it writes it, so be careful: the story reads these. **Z-A**: e.g. `"SYS_WORK_PHASE"`. **Arceus**: e.g. `"WPHA_STORY"`, and its flags as `"flag:<name>"` (0 / 1). **Z-A** also answers `"money"` (the player's money, 0..9,999,999) and `"item:<id>"` (how many of an item the bag holds, 0..999) - read and written in place (runtime `hle/warp.c`). |
 | `lua.stats()` | What the scripts cost (below). |
 
 ### The console
@@ -976,13 +976,13 @@ quest.define{
 | `npcs` | The quest's own characters, made while it is on; a step names one with `npc = "<name>"` (or `"giver"`). |
 | `lines` | `offer`, `accept`, `decline`, `progress`, `done`, `after`, `locked`: a line or a list (each a page: A for the next). |
 | `steps` | In order; each `{kind, text, lines, ...}`: `text` is the objective shown (left out: the library's own words), `lines` what is said when it is done (by the step's character, or as a notice). |
-| `rewards` | `items = {{id, n, name}}` (Z-A: the game's own "You obtained..." window), `pokemon = {{species, level, shiny, form, name}}` (into the first empty box slot, `pokemon.give`), `money` (Arceus). |
+| `rewards` | `items = {{id, n, name}}` (Z-A: the game's own "You obtained..." window), `pokemon = {{species, level, shiny, form, name}}` (into the first empty box slot, `pokemon.give`), `money` (Arceus `Misc():AddGold`; Z-A the player's money in place, `game.work("money")`). |
 | `requires` | `story` (Z-A `SYS_WORK_PHASE`, Arceus `WPHA_STORY` at least that), `quests` (ids done first, this mod's or `"<mod>/<id>"`). |
 | `turn_in` | `false`: the rewards come with the last step (no going back to the giver). |
 | `auto_accept` | `true`: taken without the window. |
 | `mark` | `false`: no **!** over the giver. |
 | `dialogue` | (Z-A) `"overlay"`: the overlay's box instead of the game's message window. |
-| `native` | (Arceus) the game's request list entry it shows as (`"sub_901"`, made by Studio): its progress is set to 10 when accepted and 255 when done. |
+| `native` | **Arceus**: the game's request list entry it shows as (`"sub_901"`, made by Studio): its progress is set to 10 when accepted and 255 when done. **Z-A**: `{id = "sub_0227", work = "SYS_WORK_QUEST_227"}` - the quest's own side mission (below). |
 
 **Step kinds**
 
@@ -993,11 +993,24 @@ quest.define{
 | `collect` | `spots`, `radius` (1.6), `one`, `what` | the player has walked over every spot (each one sparkles when near; a notice counts them) |
 | `catch` | `species`, `count` (1), `what` | there are `count` more of the species in the party and the boxes than when the step began (counted a box at a time: a first round of the 32 boxes takes about 16 s) |
 | `show` | `npc`, `species`, `what`, `missing` | the player talks to the character with the species in the party |
-| `item` | `npc`, `item`, `count`, `take` (true), `missing` | the player talks to the character with `count` of the item in the bag; it is taken. **Arceus** counts the bag (`Bag():GetItemNum` / `SubItem`); **Z-A** has no reader of the bag's counts yet: the character takes the player's word |
+| `item` | `npc`, `item`, `count`, `take` (true), `missing` | the player talks to the character with `count` of the item in the bag; it is taken. **Arceus** counts the bag (`Bag():GetItemNum` / `SubItem`); **Z-A** reads and sets the bag's count through `game.work("item:<id>")` (an older runtime without it: the character takes the player's word) |
 | `battle` | `npc`, `encounter` | (Arceus) talking to the character starts a wild battle (`battle.wild(encounter)`); done when it ends, not lost (the `battle_end` event). Z-A: turned into a `custom` step (no battles from scripts) |
 | `time` | `when` (`"night"` / `"day"`) | (Z-A) the game's `IsDayTime()` says so. Arceus: no clock reader yet - the step passes at once |
 | `wait` | `seconds` | that many seconds of play (kept across restarts) |
 | `custom` | | the mod's own code calls `quest.advance(id)` |
+
+**Z-A: native side missions** (`native = {id, work}`, written by Studio's Quest Builder - "Also list it in the game's
+side missions"): the quest has an entry of its own in the game's side mission list (`ik_event/bin/quest/sub_quest.bin`,
+Map > X > Side): its number, title, client, description, rewards and one goal per step, in every language. The library
+keeps its progress in the save's work `work` (one of the spare `SYS_WORK_QUEST_204..256` / `301..307` the save has
+already): 1 not taken (the game's own start value; not listed), 10 x step while on (the list's goal follows),
+10 x (steps + 1) to hand in ("Return to ..."), 255 done (the list's check mark). Taking it shows the game's
+**SIDE MISSION nnn** banner (`Commands.S69260EC87FF78C7B(id)`; A closes it), finishing it the game's **COMPLETE**
+banner with the rewards on it (`S4F4B59D57D004AC8(id)`, display only), then the rewards are given. The tracker panel is
+left out (the game's list says the goal; `native.tracker = true` keeps it); the marker diamond stays, since the game's
+guidance can only point at objects of its own placement data (a step's `marker` in Studio names one: `npc_...`,
+`pos_...`). The work is kept to the quest's state a few times a second, so a quest reset or a save loaded puts the list
+right. Two mods' side missions are merged by the runtime at load (`runtime/modmerge.c`): each keeps its entry and texts.
 
 **In the game**
 
