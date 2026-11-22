@@ -684,6 +684,10 @@ game.work = function(name, value)
   if (rt.api_version or 1) < 2 then error("game.work: this game build is too old", 2) end
   return rt.work(tostring(name), value ~= nil and math.floor(value) or nil)
 end
+-- a game screen over the field: a menu (the map, the bag...), a dialogue, a cutscene, a battle - true while one is up and
+-- for a few frames after (mod API 9; false with an older game build). Z-A's talk on A and the quest library's marks
+-- keep off while it is
+game.menu_up = function() return rt.menu_up() end
 G.item = item
 -- the time of day: the game's clock set to that hour (0-24) at its next frame (Z-A)
 game.set_time = function(hour)
@@ -806,7 +810,7 @@ G.__tick = function(frame)
         local bit = 1 << (i - 1)
         if down & bit ~= 0 then
           emit_to("button", name, name)
-          if name == "A" and not PROMPT then talk_check() end
+          if name == "A" and not PROMPT and not rt.menu_up() then talk_check() end  -- (not an A in the game's menus)
         end
         if up & bit ~= 0 then emit_to("button_up", name, name) end
       end
