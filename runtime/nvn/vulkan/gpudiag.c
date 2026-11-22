@@ -658,7 +658,16 @@ void gd_device_lost(const char *fault) {
         for (int i = 0; i < nb; i++) {
             bool dup = gd_skip_lookup(both[i]) != 0;
             for (int j = 0; j < ncand; j++) dup |= cand[j] == both[i];
-            if (!dup && ncand < CRASH_KEYS) cand_sole[ncand] = 0, cand[ncand++] = both[i];
+            if (!dup && ncand < CRASH_KEYS) {
+                // (alone at this exact crash and alone at an exact earlier one too: sole, whichever earlier crash matched
+                // first here - an inexact first crash that listed it among many made it a plain skip, and the too-common
+                // check then drew it again: the RTX 5060 Laptop, 2026-11-22 evening)
+                bool sole = false;
+                for (int k2 = 0; k2 < note.ncrash && !sole; k2++)
+                    sole = precise && nh == 1 && c->n == 1 && c->keys[0] == both[i] && note.crash[k2].precise &&
+                           note.crash[k2].n == 1 && note.crash[k2].keys[0] == both[i];
+                cand_sole[ncand] = sole, cand[ncand++] = both[i];
+            }
         }
     }
     note.ncrash++;
