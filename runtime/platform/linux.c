@@ -98,14 +98,14 @@ static void log_to_file_without_terminal(void) {
         if (*c == '/') { *c = 0; mkdir(dir, 0755); *c = '/'; }
     mkdir(dir, 0755);
     snprintf(g_log_path, sizeof g_log_path, "%s/lasrecomp.log", dir);
-    bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
-    if (!append) {
-        // Keep the previous run around for crash reports (see the Windows branch).
-        char prev[1024];
-        snprintf(prev, sizeof prev, "%s/lasrecomp-prev.log", dir);
-        rename(g_log_path, prev);
-    }
-    if (!freopen(g_log_path, append ? "a" : "w", stderr)) { g_log_path[0] = 0; return; }
+    bool append = getenv("LASRECOMP_LOG_APPEND") != NULL, moved = false;
+    // Keep the previous run around for crash reports: moved to lasrecomp-prev.log, its end at the top of the new log
+    // (runtime/logfile.c). Always opened to add to, never emptied (see the Windows branch).
+    char prev[1024];
+    snprintf(prev, sizeof prev, "%s/lasrecomp-prev.log", dir);
+    if (!append) moved = rename(g_log_path, prev) == 0;
+    if (!freopen(g_log_path, "a", stderr)) { g_log_path[0] = 0; return; }
+    if (moved) plat_log_carry_over(STDERR_FILENO, prev);
     dup2(STDERR_FILENO, STDOUT_FILENO);
     setenv("LASRECOMP_LOG_APPEND", "1", 1);
 }

@@ -156,6 +156,25 @@ int rt_log(const char *fmt, ...) {
 // exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
 // (the start screen re-executing itself for the game) append to the same log.
 static char g_log_path[MAX_PATH];
+static long long g_log_from;  // (where this run's own lines begin in it: plat_fatal_notice looks no further back)
+
+// lasrecomp.log in dir (ending in '\'). A new start keeps the last run's log for crash reports - moved to
+// lasrecomp-prev.log, its end at the top of the new one (runtime/logfile.c). The log is always opened to add to, never
+// emptied: one that another copy of the game still writes can't be moved (open without FILE_SHARE_DELETE), and a
+// second start used to empty it ("wb") - that copy's log was then the second start's launcher lines alone.
+static bool log_open(const char *dir, bool append) {
+    char path[MAX_PATH], prev[MAX_PATH];
+    if (snprintf(path, sizeof path, "%slasrecomp.log", dir) >= (int)sizeof path) return false;
+    snprintf(prev, sizeof prev, "%slasrecomp-prev.log", dir);
+    bool moved = false;
+    if (!append) moved = MoveFileExA(path, prev, MOVEFILE_REPLACE_EXISTING) != 0;  // (not moved: the last prev kept too)
+    if (!freopen(path, "ab", stderr)) return false;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    snprintf(g_log_path, sizeof g_log_path, "%s", path);
+    long long end = _filelengthi64(_fileno(stderr));
+    g_log_from = moved ? plat_log_carry_over(_fileno(stderr), prev) : end > 0 ? end : 0;
+    return true;
+}
 
 static void log_to_file_without_console(void) {
     if (getenv("LARECOMP_LOG_STDERR")) return;  // (main.c: --oodle-server keeps stderr)
@@ -165,27 +184,20 @@ static void log_to_file_without_console(void) {
     if (!n || n >= sizeof exe) return;
     char *slash = strrchr(exe, '\\');
     if (slash) slash[1] = 0;
-    snprintf(g_log_path, sizeof g_log_path, "%slasrecomp.log", exe);
     bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
-    if (!append) {
-        // Keep the previous run around for crash reports: a fresh launch moves it aside first
-        // (a crash log would otherwise be lost the moment the game is started again).
-        char prev[MAX_PATH];
-        snprintf(prev, sizeof prev, "%slasrecomp-prev.log", exe);
-        DeleteFileA(prev);
-        MoveFileA(g_log_path, prev);
-    }
-    if (!freopen(g_log_path, append ? "ab" : "wb", stderr)) {
+    if (!log_open(exe, append)) {
         // The game folder can't be written (a protected or synced folder): %LOCALAPPDATA%\LZA-Recomp instead, so a
         // crash still leaves a log
         const char *la = getenv("LOCALAPPDATA");
         char dir[MAX_PATH];
-        if (!la || snprintf(dir, sizeof dir, "%s\\LZA-Recomp", la) >= (int)sizeof dir) { g_log_path[0] = 0; return; }
+        if (!la || snprintf(dir, sizeof dir, "%s\\LZA-Recomp", la) >= (int)sizeof dir - 1) { g_log_path[0] = 0; return; }
         CreateDirectoryA(dir, NULL);
-        snprintf(g_log_path, sizeof g_log_path, "%s\\lasrecomp.log", dir);
-        if (!freopen(g_log_path, append ? "ab" : "wb", stderr)) { g_log_path[0] = 0; return; }
+        strcat(dir, "\\");
+        if (!log_open(dir, append)) { g_log_path[0] = 0; return; }
     }
-    setvbuf(stderr, NULL, _IONBF, 0);
+    // stdout into the log too (a plugin's printf, Lua's print). Started without a console, its descriptor is -2 (no
+    // stream behind it): the _dup2 onto it failed and those lines were lost - first a real descriptor.
+    if (_fileno(stdout) < 0 && freopen("NUL", "wb", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
     _dup2(_fileno(stderr), _fileno(stdout));
     _putenv("LASRECOMP_LOG_APPEND=1");
 }
@@ -207,9 +219,10 @@ void plat_fatal_notice(void) {
     FILE *f = fopen(g_log_path, "rb");
     if (f) {
         static char tail[16384];
-        fseek(f, 0, SEEK_END);
-        long sz = ftell(f), from = sz > (long)sizeof tail - 1 ? sz - (long)sizeof tail + 1 : 0;
-        fseek(f, from, SEEK_SET);
+        _fseeki64(f, 0, SEEK_END);
+        long long sz = _ftelli64(f), from = sz > (long long)sizeof tail - 1 ? sz - (long long)sizeof tail + 1 : 0;
+        if (from < g_log_from && g_log_from <= sz) from = g_log_from;  // (this run's lines: not the last run's, above them)
+        _fseeki64(f, from, SEEK_SET);
         size_t got = fread(tail, 1, sizeof tail - 1, f);
         tail[got] = 0;
         fclose(f);
