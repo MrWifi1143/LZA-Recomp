@@ -21,8 +21,12 @@
 //   Arceus **.gfpak                         a pack of files (GFLXPACK): the first mod's copy, with each later mod's
 //                                           entries that differ from the game's own (fs.c hands the game's file over:
 //                                           mod_romfs_merge_base) laid in; an entry two mods both changed and that is a
-//                                           list as above keyed by a name (a field's marker zones, pos.bin) merged by
-//                                           name, stored as an uncompressed LZ4 block; any other: the first one's.
+//                                           list as above keyed by a name (a field's marker zones, pos.bin, the area and
+//                                           door tables of resident_release.gfpak) or by a u64 at field 0 (its bg_parts
+//                                           model table) merged by that key, stored as an
+//                                           uncompressed LZ4 block; any other: the first one's. Files a later mod adds
+//                                           (a new map's placement files, models, collision) are added to the pack
+//                                           with their folders (the tables rebuilt, the data shifted after them).
 // Anything else: the first mod's copy, as before.
 #include "mods.h"
 
@@ -434,6 +438,124 @@ static uint64_t lz4_literal(uint8_t *d, const uint8_t *s, uint64_t n) {  // (one
     return o + n;
 }
 static const ListRule k_named = {"entries", false, 0, -1, -1};  // (a list of tables keyed by a name: pos.bin's zones...)
+static const ListRule k_hashed = {"entries", true, 0, -1, -1};  // (keyed by a u64 at field 0: the bg_parts model table)
+// which of the two a list is: field 0 of its first entries a printable string -> by name, else by the u64 there
+static const ListRule *list_rule_of(const Blob *b) {
+    uint64_t data;
+    uint32_t cnt;
+    if (!fb_one_list(b) || !fb_vec(b, fb_root(b), 0, &data, &cnt) || !cnt) return &k_named;
+    for (uint32_t k = 0; k < cnt && k < 8; k++) {
+        Ent x;
+        uint64_t t = fb_deref(b, data + 4ull * k);
+        if (!t || !ent_key(b, t, &k_named, &x) || !x.sl || x.sl > 256) return &k_hashed;
+        for (uint32_t i = 0; i < x.sl; i++)
+            if ((unsigned char)x.s[i] < 0x20 || (unsigned char)x.s[i] > 0x7e) return &k_hashed;
+    }
+    return &k_named;
+}
+
+// A file a later mod adds to a pack (new maps: their placement files, models, collision): laid in with its folder and name
+typedef struct { uint64_t path, name, folder; uint8_t rec[0x18]; const uint8_t *data; uint32_t packed; } GfAdd;
+static bool gf_entry_folder(const Blob *b, int idx, uint64_t *folder, uint64_t *name) {  // (the folder and name hash of entry idx)
+    int32_t nd;
+    memcpy(&nd, b->b + 0x14, 4);
+    for (int f = 0; f < nd && f < 100000; f++) {
+        uint64_t fo = rd64(b, 0x28 + 8ull * (uint64_t)f);
+        if (fo + 0x10 > b->n) return false;
+        int32_t cnt;
+        memcpy(&cnt, b->b + fo + 8, 4);
+        if (cnt < 0 || fo + 0x10 + 0x10ull * (uint64_t)cnt > b->n) return false;
+        for (int k = 0; k < cnt; k++) {
+            int32_t ix;
+            memcpy(&ix, b->b + fo + 0x10 + 0x10ull * (uint64_t)k + 8, 4);
+            if (ix == idx) { *folder = rd64(b, fo), *name = rd64(b, fo + 0x10 + 0x10ull * (uint64_t)k); return true; }
+        }
+    }
+    return false;
+}
+// pack p (malloc'd, *n bytes) with files added: the tables rebuilt in the game's order (header, folder offsets, path hashes,
+// folders, file table, data), the old data shifted after them, the new files' data at the end (as Legends Studio's
+// Gfpak::add_entries)
+static bool gf_add(uint8_t **pp, uint64_t *pn, const GfAdd *add, int na) {
+    Blob b = {*pp, *pn};
+    Gf g;
+    if (!gf_open(&b, &g)) return false;
+    int32_t nd;
+    memcpy(&nd, b.b + 0x14, 4);
+    if (nd <= 0 || nd > 100000) return false;
+    uint64_t data0 = ~0ull;
+    for (int i = 0; i < g.nf; i++) { uint64_t off = rd64(&b, g.ftab + 0x18ull * (uint64_t)i + 0x10); if (off < data0) data0 = off; }
+    if (!g.nf) data0 = b.n;
+    if (data0 > b.n) return false;
+    // folders: the pack's, then any new ones the added files need
+    int ndn = nd;
+    uint64_t *fh = malloc(sizeof(uint64_t) * (size_t)(nd + na)), *fo = malloc(sizeof(uint64_t) * (size_t)(nd + na));
+    int32_t *fc = calloc((size_t)(nd + na), sizeof(int32_t));
+    for (int f = 0; f < nd; f++) {
+        fo[f] = rd64(&b, 0x28 + 8ull * (uint64_t)f), fh[f] = rd64(&b, fo[f]);
+        memcpy(&fc[f], b.b + fo[f] + 8, 4);
+    }
+    int *af = malloc(sizeof(int) * (size_t)(na ? na : 1));
+    for (int a = 0; a < na; a++) {
+        int f = 0;
+        while (f < ndn && fh[f] != add[a].folder) f++;
+        if (f == ndn) fh[ndn] = add[a].folder, fo[ndn] = 0, fc[ndn] = 0, ndn++;
+        af[a] = f;
+    }
+    int32_t nf2 = g.nf + na;
+    uint64_t o = 0x28 + 8ull * (uint64_t)ndn, h2 = o;
+    o += 8ull * (uint64_t)nf2;
+    uint64_t *fo2 = malloc(sizeof(uint64_t) * (size_t)ndn);
+    for (int f = 0; f < ndn; f++) {
+        int extra = 0;
+        for (int a = 0; a < na; a++) extra += af[a] == f;
+        fo2[f] = o, o += 0x10 + 0x10ull * (uint64_t)(fc[f] + extra);
+    }
+    uint64_t ft2 = o;
+    o += 0x18ull * (uint64_t)nf2;
+    uint64_t d2 = (o + 15) & ~15ull, tail = b.n - data0, end = d2 + tail;
+    uint64_t total = end;
+    for (int a = 0; a < na; a++) total = ((total + 15) & ~15ull) + add[a].packed;
+    uint8_t *q = calloc(1, total);
+    int64_t delta = (int64_t)d2 - (int64_t)data0;
+    memcpy(q, b.b, 0x10);
+    memcpy(q + 0x10, &nf2, 4), memcpy(q + 0x14, &ndn, 4), memcpy(q + 0x18, &ft2, 8), memcpy(q + 0x20, &h2, 8);
+    for (int f = 0; f < ndn; f++) memcpy(q + 0x28 + 8ull * (uint64_t)f, &fo2[f], 8);
+    memcpy(q + h2, b.b + g.hashes, 8ull * (uint64_t)g.nf);
+    memcpy(q + ft2, b.b + g.ftab, 0x18ull * (uint64_t)g.nf);
+    for (int i = 0; i < g.nf; i++) {  // (the old payloads move by delta)
+        uint64_t off = rd64(&b, g.ftab + 0x18ull * (uint64_t)i + 0x10) + (uint64_t)delta;
+        memcpy(q + ft2 + 0x18ull * (uint64_t)i + 0x10, &off, 8);
+    }
+    memcpy(q + d2, b.b + data0, tail);
+    for (int f = 0; f < ndn; f++) {
+        uint8_t *fp = q + fo2[f];
+        int32_t cnt = fc[f];
+        memcpy(fp, &fh[f], 8);
+        if (f < nd) memcpy(fp + 0x10, b.b + fo[f] + 0x10, 0x10ull * (uint64_t)fc[f]);
+        for (int a = 0; a < na; a++) {
+            if (af[a] != f) continue;
+            int32_t ix = g.nf + a;
+            memcpy(fp + 0x10 + 0x10ull * (uint64_t)cnt, &add[a].name, 8), memcpy(fp + 0x10 + 0x10ull * (uint64_t)cnt + 8, &ix, 4);
+            cnt++;
+        }
+        memcpy(fp + 8, &cnt, 4);
+    }
+    uint64_t at = end;
+    for (int a = 0; a < na; a++) {
+        at = (at + 15) & ~15ull;
+        int32_t ix = g.nf + a;
+        memcpy(q + h2 + 8ull * (uint64_t)ix, &add[a].path, 8);
+        uint8_t *r = q + ft2 + 0x18ull * (uint64_t)ix;
+        memcpy(r, add[a].rec, 0x18), memcpy(r + 0x10, &at, 8);
+        memcpy(q + at, add[a].data, add[a].packed);
+        at += add[a].packed;
+    }
+    free(fh), free(fo), free(fc), free(af), free(fo2);
+    free(*pp);
+    *pp = q, *pn = at;
+    return true;
+}
 
 static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n, const Blob *base, Blob *out) {
     Gf g0, gb;
@@ -452,7 +574,8 @@ static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n
         bool changed = have_base ? bi < 0 || !gf_same(&in[0], r, base, gf_rec(base, &gb, bi)) : r.codec <= 2;
         owner[i] = changed ? 0 : -1;
     }
-    int laid = 0, merged = 0, kept = 0;
+    int laid = 0, merged = 0, kept = 0, nadd = 0, cadd = 0;
+    GfAdd *adds = NULL;
     for (int m = 1; m < n; m++) {
         Gf gm;
         if (!gf_open(&in[m], &gm)) { LOG("[mods] %s of %s: not a pack - left out\n", rel, who[m]); continue; }
@@ -463,7 +586,19 @@ static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n
             bool changed = have_base ? bi < 0 || !gf_same(&in[m], r, base, gf_rec(base, &gb, bi)) : r.codec <= 2;
             if (!changed || !r.packed) continue;
             int i = gf_find(&in[0], &g0, h);
-            if (i < 0) { LOG("[mods] %s: %s adds file #%016llx to the pack - left out (only the first mod's pack adds files)\n", rel, who[m], (unsigned long long)h); continue; }
+            if (i < 0) {  // (a file of the mod's own the first mod's pack lacks: added after, with its folder - unless one is in)
+                bool dup = false;
+                for (int a = 0; a < nadd; a++) dup = dup || adds[a].path == h;
+                GfAdd ad = {h, 0, 0, {0}, in[m].b + r.off, r.packed};
+                if (dup || !gf_entry_folder(&in[m], j, &ad.folder, &ad.name)) {
+                    LOG("[mods] %s: %s adds file #%016llx to the pack - %s\n", rel, who[m], (unsigned long long)h, dup ? "another mod added it first" : "its folder wasn't found: left out");
+                    continue;
+                }
+                memcpy(ad.rec, in[m].b + gm.ftab + 0x18ull * (uint64_t)j, 0x18);
+                if (nadd == cadd) cadd = cadd ? 2 * cadd : 16, adds = realloc(adds, sizeof(GfAdd) * (size_t)cadd);
+                adds[nadd++] = ad;
+                continue;
+            }
             ob.n = size;
             GfRec cur = gf_rec(&ob, &g0, i);
             const uint8_t *src = in[m].b + r.off;
@@ -483,7 +618,7 @@ static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n
                     }
                     char what[600];
                     snprintf(what, sizeof what, "%s #%016llx", rel, (unsigned long long)h);
-                    ok = fb_one_list(&a) && fb_one_list(&b) && merge_list(what, two, names, 2, bp, &k_named, &mm);
+                    ok = fb_one_list(&a) && fb_one_list(&b) && merge_list(what, two, names, 2, bp, list_rule_of(bp ? bp : &a), &mm);
                     free(bb.b);
                 }
                 free(a.b), free(b.b);
@@ -511,9 +646,14 @@ static bool merge_gfpak(const char *rel, Blob *in, const char *const *who, int n
         }
     }
     free(owner);
+    if (nadd && !gf_add(&o, &size, adds, nadd)) {
+        LOG("[mods] %s: the %d files later mods add couldn't be laid in - left out\n", rel, nadd);
+        nadd = 0;
+    }
+    free(adds);
     out->b = o, out->n = size;
-    LOG("[mods] %s merged: %d files laid in from mods after %s, %d merged by name, %d left as the first one's%s\n", rel, laid, who[0], merged, kept,
-        have_base ? "" : " (the game's copy not known: LZ4 / plain entries taken as changed)");
+    LOG("[mods] %s merged: %d files laid in from mods after %s, %d added, %d merged by name, %d left as the first one's%s\n", rel, laid, who[0], nadd,
+        merged, kept, have_base ? "" : " (the game's copy not known: LZ4 / plain entries taken as changed)");
     return true;
 }
 
