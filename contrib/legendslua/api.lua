@@ -688,6 +688,7 @@ end
 -- for a few frames after (mod API 9; false with an older game build). Z-A's talk on A and the quest library's marks
 -- keep off while it is
 game.menu_up = function() return rt.menu_up() end
+game.level = function() return rt.level and rt.level() or nil end  -- (mod API 10, Z-A: "t1", "t1_i001", a mod's room; nil unknown)
 G.item = item
 -- the time of day: the game's clock set to that hour (0-24) at its next frame (Z-A)
 game.set_time = function(hour)

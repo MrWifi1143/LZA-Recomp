@@ -126,6 +126,7 @@ static const LarecompModApi g_modapi = {
     LARECOMP_MODAPI_V6,
     LARECOMP_MODAPI_V8,
     LARECOMP_MODAPI_V9,
+    LARECOMP_MODAPI_V10,
     .ui_set = gameui_api_set, .ui_unset = gameui_api_unset, .ui_layouts = gameui_layouts, .ui_panes = gameui_panes,
     .ui_text = gameui_text, .ui_clone = gameui_api_clone,
 };

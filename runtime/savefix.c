@@ -14,6 +14,7 @@
 #include "savefix.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include "hle.h"
 #include "mods.h"
 #include "mbedtls/sha256.h"
+#include "cpu.h"
 
 #define ZA_PROGRAM 0x0100F43008C44000ull
 #define PLACE_KEY 0x910D381Fu
@@ -327,7 +329,45 @@ static bool is_save_file(const char *path) {
     return !strncmp(path, g_save_dir, sl) && path[sl] == '/';
 }
 
+// ------------------------------------------------------------------ the map the player is in (mod API 10: Lua game.level())
+// The field's level object (vtable 0x7003da4248) keeps the current map's areaName at +0x40 (char[32]); f_7002add6fc writes
+// it as a map loads (a hardware watch on it, going through a door: Hotel Z's lobby -> a mod's room). Its hook remembers the
+// object (whichever argument is it), and the name is read live from there.
+#define ZA_LEVEL_WRITER 0x7002add6fcull
+#define ZA_LEVEL_VTABLE 0x7003da4248ull
+static _Atomic uint64_t g_level_obj;
+static bool level_obj_ok(uint64_t o) {
+    return o >= 0x7000000000ull && o < 0x8000000000ull && !(o & 7) && *(const uint64_t *)(uintptr_t)o == ZA_LEVEL_VTABLE;
+}
+static int level_hook(Cpu *c, uint64_t addr) {
+    (void)addr;
+    for (int i = 0; i < 4; i++)
+        if (level_obj_ok(c->x[i])) {
+            if (atomic_exchange(&g_level_obj, c->x[i]) != c->x[i]) LOG("[savefix] the field's level object: %llx\n", (unsigned long long)c->x[i]);
+            break;
+        }
+    return 0;
+}
+static void level_hook_on(void) {
+    static bool on;
+    if (on || g_program_id != ZA_PROGRAM) return;
+    on = true;
+    extern void rt_register_fnhook_at(uint64_t addr, int (*fn)(Cpu *c, uint64_t addr));
+    rt_register_fnhook_at(ZA_LEVEL_WRITER, level_hook);
+}
+int savefix_level(char *out, int cap) {
+    if (cap > 0) out[0] = 0;
+    uint64_t o = atomic_load(&g_level_obj);
+    if (!o || !level_obj_ok(o) || cap <= 0) return 0;
+    const char *s = (const char *)(uintptr_t)(o + 0x40);
+    int n = 0;
+    while (n < 31 && n < cap - 1 && s[n] && s[n] >= 0x20 && s[n] < 0x7f) out[n] = s[n], n++;
+    out[n] = 0;
+    return n > 0;
+}
+
 uint8_t *savefix_open(const char *path, size_t *size) {
+    level_hook_on();  // (the save is read before the first map loads)
     if (!is_save_file(path)) return NULL;
     load_known();
     size_t n;
@@ -399,6 +439,7 @@ void savefix_committed(const char *root) {  // (root: the mounted save, <save ro
 }
 
 void savefix_reset(void) {
+    atomic_store(&g_level_obj, 0);
     free(g_known), free(g_reg), free(g_last);
     g_known = NULL, g_reg = NULL, g_last = NULL;
     g_nknown = g_capknown = g_nreg = g_nlast = 0;

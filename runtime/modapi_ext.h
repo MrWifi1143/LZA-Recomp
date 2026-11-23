@@ -36,3 +36,5 @@ void modapi_save_committed(void);  // (services/fs.c: the game committed its sav
 // (version 9: after LARECOMP_MODAPI_V8)
 int modapi_menu_up(void);  // (runtime/hle/modapi_ext.c)
 #define LARECOMP_MODAPI_V9 .menu_up = modapi_menu_up
+int savefix_level(char *out, int cap);  // (runtime/savefix.c)
+#define LARECOMP_MODAPI_V10 .level = savefix_level

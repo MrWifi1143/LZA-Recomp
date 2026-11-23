@@ -10,11 +10,11 @@
 #pragma once
 #include <stdint.h>
 
-#define LARECOMP_MODAPI_VERSION 9  // (2: npc_outfit, npc_anim, pokemon_*, game_work; 3: game_script, item_give, npc_object;
+#define LARECOMP_MODAPI_VERSION 10 // (2: npc_outfit, npc_anim, pokemon_*, game_work; 3: game_script, item_give, npc_object;
                                    //  4: npc_talk, npc_talked; 5: bubble, bubble_hide; 6: hud_*, input_*,
                                    //  text_prompt*, sound_*, save_id; 7: ui_* - the game's interface;
                                    //  8: save_commits, save_path - scripts' per-save values follow the game's save;
-                                   //  9: menu_up - a game screen over the field)
+                                   //  9: menu_up - a game screen over the field; 10: level - the map the player is in)
 
 // npc_state answers
 enum {
@@ -173,6 +173,11 @@ typedef struct {
     // 1 while a game screen is over the field - a menu with a cursor, or the player's camera not turning (a menu without
     // buttons, a dialogue, a cutscene, a battle) - and for 10 frames after; 0 in the field
     int (*menu_up)(void);
+
+    // ---- version 10 (2026-11-22, Z-A: runtime/savefix.c) - the map the player is in, its areaName ("t1" Lumiose, "t1_i001"
+    // Hotel Z, a mod's own "t1_lzrm"); 0 (and "") not known yet - before the first map change since the game started -, or
+    // Arceus (not yet). The game keeps it in its field's level object (written by f_7002add6fc as a map loads).
+    int (*level)(char *out, int cap);
 } LarecompModApi;
 
 // ---- runtime side

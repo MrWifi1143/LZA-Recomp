@@ -163,6 +163,7 @@ timer.after(3, function() p:play_once(7) end)   -- once_action 7 now plays "mysp
 | | |
 |---|---|
 | `item.give(id, n [, show])` | `n` of item `id` into the bag, by the game's own add. **Arceus**: `Bag::AddItem` (the script binding `Bag.AddItem`); Hisui's own items have their own numbers - its Poké Ball is 1710 (4 is the modern one, which Arceus doesn't use). **Z-A**: `Commands.AddItem`; with `show` the game's own "You obtained 10 Poké Balls!" window too (A closes it). Returns true when asked. |
+| `game.level()` | (mod API 10, **Z-A**) the map the player is in: its areaName - `"t1"` Lumiose, `"t1_i001"` Hotel Z, a mod's own room (`"t1_lzrm"`) - or `nil` before the first map has loaded. A mod's room scripts (Studio's room builder's minimap) check it. |
 | `game.set_time(hour)` | The time of day: the game's clock set to that hour (0-24; `18.5` is 18:30). **Z-A**: as the bench's "wait until night" does. The story may hold the clock (the test save held 15:00): the hold is let go. The city changes after the game's own short black transition (lit windows and the night zones at night); the area loads again, so script Pokémon go and characters are made again. **Arceus**: as resting at a camp's tent does (the camp's `time_change`: morning is 7, midday 12, evening 19, nightfall 21), without the rest - the sky, light and stars change at once, nothing loads again, and the clock runs on from there. Returns false for an hour outside 0-24. |
 
 ## The game's own scripts: `game.script`, `game.call`, `game.run`
