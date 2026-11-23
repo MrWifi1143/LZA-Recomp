@@ -17,7 +17,11 @@
 //   Z-A arc/data.trpfd                      {0 [u64 file hash], 1 [pack names], 2 [{0 pack}]}: a file stays in it only
 //                                           when every mod's copy has it (each mod takes out the files it has loose).
 //   Z-A world/**.trscn                      a scene: the first mod's, each placement registry with the rows later mods
-//                                           add (the trigger zones Studio's quests mark their stages with) - by name.
+//                                           add (the trigger zones Studio's quests mark their stages with) - by name;
+//                                           then the top-level entries later mods add (an interior's door in Lumiose's
+//                                           door scene) - by type and the name their component holds.
+//   Z-A world/ik_data/field/area/field_scene_area/field_scene_area_array.bin  the maps: {0 [area {0 {0 areaName..}..}]}
+//                                           by areaName (a new interior's row).
 //   Arceus **.gfpak                         a pack of files (GFLXPACK): the first mod's copy, with each later mod's
 //                                           entries that differ from the game's own (fs.c hands the game's file over:
 //                                           mod_romfs_merge_base) laid in; an entry two mods both changed and that is a
@@ -99,10 +103,13 @@ typedef struct {
     const char *what;   // ("quests", "presets"...: the log)
     bool u64_key;       // (the key a u64 field - else a string)
     int key, work, number;  // (fields: the key; a work two entries mustn't share (Z-A) / -1; a number kept unique / -1)
+    int sub;            // (has_sub: the key is in the table at this field of the entry - Z-A areas: areaInfo.areaName)
+    bool has_sub;
 } ListRule;
 typedef struct { int src; uint64_t table; const char *s; uint32_t sl; uint64_t u; uint64_t work_s; uint32_t work_n; } Ent;
 
 static bool ent_key(const Blob *b, uint64_t t, const ListRule *r, Ent *e) {
+    if (r->has_sub && !(t = fb_deref(b, fb_field(b, t, r->sub)))) return false;
     if (r->u64_key) {
         uint64_t a = fb_field(b, t, r->key);
         if (!a) return false;
@@ -555,7 +562,98 @@ static bool reg_rows(const Blob *r, uint64_t *slot, uint64_t *data, uint32_t *co
     *slot = fb_field(r, t1, 0);
     return *slot && fb_vec(r, t1, 0, data, count);
 }
+// a top-level entry's key: its type and the name its component holds at field 0 (a door "mj_t1_lzfg", an object, a sub
+// scene's path) - entries with no name (most components) aren't matched
+static bool entry_key(const Blob *b, uint64_t t, char *k, size_t cap) {
+    const char *ty, *nm;
+    uint32_t tl, nl;
+    uint64_t dv = fb_deref(b, fb_field(b, t, 1));
+    if (!fb_str(b, fb_field(b, t, 0), &ty, &tl) || !dv || dv + 4 > b->n) return false;
+    Blob d = {b->b + dv + 4, rd32(b, dv)};
+    if (d.b + d.n > b->b + b->n || d.n < 8 || !fb_str(&d, fb_field(&d, fb_root(&d), 0), &nm, &nl) || !nl) return false;
+    snprintf(k, cap, "%.*s/%.*s", (int)tl, ty, (int)nl, nm);
+    return true;
+}
+// the scene `base` (the first mod's, merged so far) with the top-level entries later mods add that it doesn't have: a new
+// root entries list at the end pointing at its own entries and at copies of the later mods' files (forward offsets)
+static bool merge_scene_entries(const char *rel, const Blob *base, Blob *in, const char *const *who, int n, Blob *out) {
+    uint64_t bd, d;
+    uint32_t bc, c;
+    if (!fb_vec(base, fb_root(base), 4, &bd, &bc)) return false;
+    char k[600], k2[600];
+    typedef struct { int m; uint64_t t; } Add;
+    Add *add = NULL;
+    int nadd = 0;
+    for (int m = 1; m < n; m++) {
+        if (!fb_vec(&in[m], fb_root(&in[m]), 4, &d, &c)) continue;
+        for (uint32_t i = 0; i < c; i++) {
+            uint64_t t = fb_deref(&in[m], d + 4ull * i);
+            if (!t || !entry_key(&in[m], t, k, sizeof k)) continue;
+            bool have = false;
+            for (uint32_t j = 0; j < bc && !have; j++) {
+                uint64_t u = fb_deref(base, bd + 4ull * j);
+                have = u && entry_key(base, u, k2, sizeof k2) && !strcmp(k, k2);
+            }
+            for (int j = 0; j < nadd && !have; j++) have = entry_key(&in[add[j].m], add[j].t, k2, sizeof k2) && !strcmp(k, k2);
+            if (have) continue;
+            add = realloc(add, sizeof *add * (size_t)(nadd + 1));
+            add[nadd++] = (Add){m, t};
+            LOG("[mods] %s: %s's %s added\n", rel, who[m], k);
+        }
+    }
+    if (!nadd) { free(add); return false; }
+    // [root offset][vtable][a new root: the base's name, label, refs and flag, its entries the new list][the list] then the base
+    // and each later mod's file whole, 16-aligned (every offset points forward: the old root's own entries list is left unused)
+    uint64_t br = fb_root(base), vec = 48, cnt = bc + (uint32_t)nadd;
+    uint64_t A = (vec + 4 + 4 * cnt + 15) & ~15ull, at[MODS_MAX] = {0}, size = (A + base->n + 15) & ~15ull;
+    for (int m = 1; m < n; m++) at[m] = size, size = (size + in[m].n + 15) & ~15ull;
+    uint8_t *o = calloc(1, (size_t)size);
+    uint32_t root = 24;
+    int32_t so = 24 - 4;
+    uint16_t vt[10] = {18, 24, 4, 8, 0, 0, 12, 16, 20, 0};
+    memcpy(o, &root, 4), memcpy(o + 4, vt, 18), memcpy(o + 24, &so, 4);
+    static const int ofs[4] = {0, 1, 5, -1};
+    static const uint64_t slots[4] = {28, 32, 40, 0};
+    for (int f = 0; f < 3; f++) {  // (name, label, refs: pointed at the base's own, in its copy)
+        uint64_t fa = fb_field(base, br, ofs[f]);
+        if (!fa) { uint16_t z = 0; memcpy(o + 4 + 4 + 2 * (ofs[f] == 5 ? 5 : ofs[f]), &z, 2); continue; }
+        uint32_t r32 = (uint32_t)(A + fb_deref(base, fa) - slots[f]);
+        memcpy(o + slots[f], &r32, 4);
+    }
+    uint64_t fl = fb_field(base, br, 6);
+    if (fl) o[44] = base->b[fl];
+    else { uint16_t z = 0; memcpy(o + 4 + 4 + 2 * 6, &z, 2); }
+    uint32_t rel32 = (uint32_t)(vec - 36), c32 = (uint32_t)cnt;
+    memcpy(o + 36, &rel32, 4);
+    memcpy(o + vec, &c32, 4);
+    for (uint32_t j = 0; j < bc; j++) {
+        uint64_t slot = vec + 4 + 4ull * j, t = fb_deref(base, bd + 4ull * j);
+        rel32 = (uint32_t)(A + t - slot);
+        memcpy(o + slot, &rel32, 4);
+    }
+    for (int j = 0; j < nadd; j++) {
+        uint64_t slot = vec + 4 + 4ull * (bc + (uint32_t)j);
+        rel32 = (uint32_t)(at[add[j].m] + add[j].t - slot);
+        memcpy(o + slot, &rel32, 4);
+    }
+    memcpy(o + A, base->b, base->n);
+    for (int m = 1; m < n; m++) memcpy(o + at[m], in[m].b, in[m].n);
+    out->b = o, out->n = size;
+    LOG("[mods] %s merged: %d scene entries from mods after %s\n", rel, nadd, who[0]);
+    free(add);
+    return true;
+}
+static bool merge_trscn_regs(const char *rel, Blob *in, const char *const *who, int n, Blob *out);
 static bool merge_trscn(const char *rel, Blob *in, const char *const *who, int n, Blob *out) {
+    Blob r = {0}, e = {0};
+    bool regs = merge_trscn_regs(rel, in, who, n, &r);
+    const Blob *base = regs ? &r : &in[0];
+    bool ents = merge_scene_entries(rel, base, in, who, n, &e);
+    if (ents) { free(r.b); *out = e; return true; }
+    if (regs) { *out = r; return true; }
+    return false;
+}
+static bool merge_trscn_regs(const char *rel, Blob *in, const char *const *who, int n, Blob *out) {
     Reg *ra = NULL;
     int na = 0, ca = 0;
     scene_regs(&in[0], fb_field(&in[0], fb_root(&in[0]), 4), 0, &ra, &na, &ca);
@@ -671,7 +769,11 @@ static const ListRule k_za_quests = {"quests", false, 0, 5, -1};
 static const ListRule k_pla_quests = {"requests", true, 1, -1, 2};
 static const ListRule k_pla_presets = {"presets", false, 0, -1, -1};
 static const ListRule k_pla_scripts = {"scripts", false, 0, -1, -1};
+// Z-A's maps (scene areas): {0 [area {0 areaInfo {0 areaName, 1 scenePath, ...}, 1 layer, 2 cacheOption, 3 streamingConfig}]}
+// - a new interior is a row of its own (Legends Studio sceneareaadd): by areaName
+static const ListRule k_za_areas = {"areas", false, 0, -1, -1, 0, true};
 static const ListRule *list_rule(const char *rel) {
+    if (!strcmp(rel, "world/ik_data/field/area/field_scene_area/field_scene_area_array.bin")) return &k_za_areas;
     if (starts(rel, "ik_event/bin/quest/") && ends(rel, "_quest.bin")) return &k_za_quests;
     if (starts(rel, "bin/event/event_progress/quest_list_") && ends(rel, ".bin")) return &k_pla_quests;
     if (!strcmp(rel, "bin/pokemon/data/poke_add.bin")) return &k_pla_presets;
