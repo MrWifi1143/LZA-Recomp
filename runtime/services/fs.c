@@ -12,6 +12,7 @@
 #include "../mods.h"
 #include "../romfs_build.h"
 #include "../ipc.h"
+#include "../savefix.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
@@ -58,6 +59,7 @@ RT_ON_RESET(fs_reset) {
     if (romfs_fd >= 0) close(romfs_fd);
     romfs_fd = -1;
     g_save_dir = "save";
+    savefix_reset();
 }
 
 static int rom_cmp(const void *a, const void *b) {
@@ -563,14 +565,14 @@ bool romfs_image_file(const char *path, int *fd, uint64_t *off, uint64_t *size) 
 
 // ------------------------------------------------------------------ host-directory filesystem
 typedef struct { char root[1024]; } HostFs;
-typedef struct { int fd; char path[1100]; } HostFile;
+typedef struct { int fd; char path[1100]; uint8_t *mem; size_t memn; } HostFile;  // (mem: what the game reads instead - savefix.h)
 typedef struct { DIR *d; char path[1024]; int mode; } HostDir;
 
 // The game closed the file / directory: close the host one too (LAS Recomp 1c805c2). They stayed open for the whole
 // run: one leaked descriptor per open, and on Windows an open file can't be replaced or deleted.
 static void file_close(Service *s) {
     HostFile *f = s->state;
-    if (f) { close(f->fd); free(f); s->state = NULL; }
+    if (f) { close(f->fd); free(f->mem); free(f); s->state = NULL; }
 }
 static void dir_close(Service *s) {
     HostDir *d = s->state;
@@ -602,7 +604,11 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *b = out_buf(req, 0);
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
         pagewatch_prewrite(b->addr, size);
-        ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
+        ssize_t n;
+        if (f->mem) {  // (a save handed over with its place moved: runtime/savefix.c)
+            n = off < 0 || (size_t)off >= f->memn ? 0 : (ssize_t)((size_t)size < f->memn - (size_t)off ? (size_t)size : f->memn - (size_t)off);
+            if (n > 0) memcpy((void *)(uintptr_t)b->addr, f->mem + off, (size_t)n);
+        } else n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
         if (strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
         }
@@ -615,15 +621,16 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *a = in_buf(req, 0);
         if (strstr(f->path, "savedata"))
             LOG("[save] write %s off %lld size %lld <- guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)a->addr);
+        free(f->mem), f->mem = NULL;  // (written: the file itself from now on)
         if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();
         break;
     }
     case 2: fsync(f->fd); break;
-    case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
+    case 3: free(f->mem), f->mem = NULL; if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
     case 4: {
         struct stat sb;
         fstat(f->fd, &sb);
-        OUT(int64_t, 0) = sb.st_size;
+        OUT(int64_t, 0) = f->mem ? (int64_t)f->memn : sb.st_size;
         resp_size(resp, 8);
         break;
     }
@@ -729,6 +736,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         strlcpy(f->path, p, sizeof f->path);
+        f->mem = savefix_open(p, &f->memn);  // (Z-A: a save inside a map no mod has any more - runtime/savefix.c)
         Service *fsvc = service_new("IFile", file, f);
         fsvc->on_close = file_close;
         ipc_return_object(resp, fsvc);
@@ -751,6 +759,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         acct_save_committed(fs->root);
         extern void modapi_save_committed(void);  // (scripts' per-save values written now: hle/modapi_ext.c)
         modapi_save_committed();
+        savefix_committed(fs->root);  // (the save's last place in the game's own levels: runtime/savefix.c)
         break;
     }
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;

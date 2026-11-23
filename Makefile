@@ -143,6 +143,8 @@ $(MBEDTLS_LIB): $(MBEDTLS_OBJ)
 	@rm -f $@
 	$(LLVM_AR) rcs $@ $^
 $(B)/rt/acct.o: RTFLAGS += $(MBEDTLS_FLAGS)
+$(B)/rt/savefix.o: RTFLAGS += $(MBEDTLS_FLAGS)
+$(B)/rt/savefix.o: third_party/mbedtls/lza_mbedtls_config.h
 $(B)/rt/acct.o: third_party/mbedtls/lza_mbedtls_config.h runtime/acct_proto.h
 RTFLAGS  := -O2 -g -fno-strict-aliasing -fdenormal-fp-math=dynamic -Wall -Wno-unused-function -Iruntime -Iruntime/nvn -Ithird_party $(DEPINC) $(OSFLAGS) $(ARMARCH)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn -Ithird_party $(DEPINC)
