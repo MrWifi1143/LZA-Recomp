@@ -350,9 +350,15 @@ uint8_t *savefix_open(const char *path, size_t *size) {
     // the level is gone: a safe place
     const char *to = "t1", *why = "Lumiose's start (nothing better known)";
     float p[3] = {-789.134f, 0.156f, -896.159f}, yaw = 36.794f;
-    const MapRec *d = NULL;
-    for (int i = 0; i < g_nreg && !d; i++)
-        if (!strcmp(g_reg[i].name, lv)) d = &g_reg[i];
+    const MapRec *d = NULL;  // (a door that is itself in a gone map - room B entered from room A: that map's door, up to 8 rooms out)
+    const char *want = lv;
+    for (int hop = 0; hop < 8; hop++) {
+        d = NULL;
+        for (int i = 0; i < g_nreg && !d; i++)
+            if (!strcmp(g_reg[i].name, want)) d = &g_reg[i];
+        if (!d || level_exists(d->to)) break;
+        want = d->to;
+    }
     const LastRec *l = NULL;
     for (int i = 0; i < g_nlast && !l; i++)
         if (!strcmp(g_last[i].slot, slot) && vanilla(g_last[i].level)) l = &g_last[i];
