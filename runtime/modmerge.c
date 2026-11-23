@@ -846,6 +846,7 @@ static bool db_table(const char *rel) {
         "world/ik_data/field/item_ball/item_ball_spawner_data/item_ball_spawner_data/item_ball_spawner_data_array.bin",
         "world/ik_data/field/item_ball/item_ball_item_data/item_ball_item_data/item_ball_item_data_array.bin",
         "world/ik_data/field/spawner_transform_data/itemball_spawner_transform/itemball_spawner_transform/itemball_spawner_transform_array.bin",
+        "world/ik_data/field/spawner_transform_data/placement_npc_spawner_transform/placement_npc_spawner_transform/placement_npc_spawner_transform_array.bin",
         "world/ik_data/field/pokemon_spawner/pokemon_spawner_data/pokemon_spawner_data_array.bin",
         "world/ik_data/field/pokemon/encount_data/encount_data/encount_data_array.bin"};
     for (size_t i = 0; i < sizeof T / sizeof *T; i++)
