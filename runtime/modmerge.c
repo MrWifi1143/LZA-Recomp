@@ -27,6 +27,9 @@
 //                                           mod_romfs_merge_base) laid in; an entry two mods both changed and that is a
 //                                           list as above keyed by a name (a field's marker zones, pos.bin) merged by
 //                                           name, stored as an uncompressed LZ4 block; any other: the first one's.
+//   Z-A spawner / encounter / item ball tables ({0 values [db {0 root [row {0 id}]}]}: a new room's people, item balls,
+//                                           wild Pokemon): the first mod's, then a db more with the rows later mods add (by id)
+//   Z-A ik_event/bin/npc_talk_data/npc_talk_data.bin  {0 [entry {0 npc id}]}: by npc id
 // Anything else: the first mod's copy, as before.
 #include "mods.h"
 
@@ -765,6 +768,91 @@ static const char *mod_name_of(const char *root) {  // ("mods/<name>/romfs" -> "
 }
 
 // the lists of the games' (by path)
+// ------------------------------------------------------------------ Z-A: "DB array" tables of rows keyed by their first field
+// {0 values [db {0 root [row {0 id ...}]}]} - the spawners of a new room's people, item balls and wild Pokemon, their
+// encounters and item tables (Legends Studio's room builder): the first mod's file whole, then one more db holding the
+// rows later mods have that it doesn't (by id). [root offset][root vtable][root][values: the first's dbs + 1][the new
+// db: vtable, table, rows vector] then the mods' files: every offset points forward.
+static bool db_rows(const Blob *b, uint64_t *vals, uint32_t *nv) { return fb_vec(b, fb_root(b), 0, vals, nv); }
+static bool merge_db(const char *rel, const Blob *in, const char *const *who, int n, Blob *out) {
+    uint64_t v0;
+    uint32_t n0;
+    if (!db_rows(&in[0], &v0, &n0)) return false;
+    typedef struct { int src; uint64_t row; const char *s; uint32_t sl; } Row;
+    Row *r = NULL;
+    int nr = 0, cap = 0, extra = 0;
+    for (int m = 0; m < n; m++) {
+        uint64_t vals;
+        uint32_t nv;
+        if (!db_rows(&in[m], &vals, &nv)) { LOG("[mods] %s of %s: not a table of rows - left out\n", rel, who[m]); continue; }
+        for (uint32_t d = 0; d < nv; d++) {
+            uint64_t db = fb_deref(&in[m], vals + 4ull * d), rows;
+            uint32_t cnt;
+            if (!db || !fb_vec(&in[m], db, 0, &rows, &cnt)) continue;
+            for (uint32_t k = 0; k < cnt; k++) {
+                uint64_t row = fb_deref(&in[m], rows + 4ull * k);
+                Row x = {m, row, NULL, 0};
+                if (!row || !fb_str(&in[m], fb_field(&in[m], row, 0), &x.s, &x.sl)) continue;
+                bool have = false;
+                for (int j = 0; j < nr && !have; j++) have = r[j].sl == x.sl && !memcmp(r[j].s, x.s, x.sl);
+                if (have) continue;
+                if (nr == cap) cap = cap ? cap * 2 : 4096, r = realloc(r, sizeof *r * (size_t)cap);
+                r[nr++] = x;
+                extra += m > 0;
+            }
+        }
+    }
+    if (!extra) { free(r); return false; }
+    // head: root offset 4, root vtable (6, 8, 4) at 4, root table at 12 {soffset, values off}, values vector at 20
+    uint64_t vec = 20, vend = vec + 4 + 4ull * (n0 + 1);
+    uint64_t dvt = (vend + 3) & ~3ull, dtab = dvt + 8, rvec = dtab + 8, head = rvec + 4 + 4ull * (uint64_t)extra, at[MODS_MAX], size;
+    head = (head + 15) & ~15ull;
+    size = head;
+    for (int m = 0; m < n; m++) at[m] = size, size = (size + in[m].n + 15) & ~15ull;
+    uint8_t *o = calloc(1, (size_t)size);
+    uint32_t u = 12;
+    memcpy(o, &u, 4);
+    uint16_t vt[4] = {6, 8, 4, 0};
+    memcpy(o + 4, vt, 6);
+    int32_t so = 12 - 4;
+    memcpy(o + 12, &so, 4);
+    u = (uint32_t)(vec - 16), memcpy(o + 16, &u, 4);
+    u = n0 + 1, memcpy(o + vec, &u, 4);
+    for (uint32_t d = 0; d < n0; d++) {  // (the first mod's dbs, in its copy)
+        uint64_t slot = vec + 4 + 4ull * d, db = fb_deref(&in[0], v0 + 4ull * d);
+        u = (uint32_t)(at[0] + db - slot), memcpy(o + slot, &u, 4);
+    }
+    uint64_t last = vec + 4 + 4ull * n0;
+    u = (uint32_t)(dtab - last), memcpy(o + last, &u, 4);
+    memcpy(o + dvt, vt, 6);  // (the new db: {0 root} - the same shape)
+    so = (int32_t)(dtab - dvt), memcpy(o + dtab, &so, 4);
+    u = (uint32_t)(rvec - (dtab + 4)), memcpy(o + dtab + 4, &u, 4);
+    u = (uint32_t)extra, memcpy(o + rvec, &u, 4);
+    int k = 0;
+    for (int j = 0; j < nr; j++) {
+        if (r[j].src == 0) continue;
+        uint64_t slot = rvec + 4 + 4ull * (uint64_t)k++;
+        u = (uint32_t)(at[r[j].src] + r[j].row - slot), memcpy(o + slot, &u, 4);
+    }
+    for (int m = 0; m < n; m++) memcpy(o + at[m], in[m].b, in[m].n);
+    out->b = o, out->n = size;
+    LOG("[mods] %s merged: %d rows, %d of them from mods after %s\n", rel, nr, extra, who[0]);
+    free(r);
+    return true;
+}
+static bool db_table(const char *rel) {
+    static const char *const T[] = {
+        "world/ik_data/field/npc_spawner/placement_npc_spawner_data/placement_npc_spawner_data/placement_npc_spawner_data_array.bin",
+        "world/ik_data/field/item_ball/item_ball_spawner_data/item_ball_spawner_data/item_ball_spawner_data_array.bin",
+        "world/ik_data/field/item_ball/item_ball_item_data/item_ball_item_data/item_ball_item_data_array.bin",
+        "world/ik_data/field/spawner_transform_data/itemball_spawner_transform/itemball_spawner_transform/itemball_spawner_transform_array.bin",
+        "world/ik_data/field/pokemon_spawner/pokemon_spawner_data/pokemon_spawner_data_array.bin",
+        "world/ik_data/field/pokemon/encount_data/encount_data/encount_data_array.bin"};
+    for (size_t i = 0; i < sizeof T / sizeof *T; i++)
+        if (!strcmp(rel, T[i])) return true;
+    return false;
+}
+
 static const ListRule k_za_quests = {"quests", false, 0, 5, -1};
 static const ListRule k_pla_quests = {"requests", true, 1, -1, 2};
 static const ListRule k_pla_presets = {"presets", false, 0, -1, -1};
@@ -772,8 +860,10 @@ static const ListRule k_pla_scripts = {"scripts", false, 0, -1, -1};
 // Z-A's maps (scene areas): {0 [area {0 areaInfo {0 areaName, 1 scenePath, ...}, 1 layer, 2 cacheOption, 3 streamingConfig}]}
 // - a new interior is a row of its own (Legends Studio sceneareaadd): by areaName
 static const ListRule k_za_areas = {"areas", false, 0, -1, -1, 0, true};
+static const ListRule k_za_talk = {"people's talk", false, 0, -1, -1};
 static const ListRule *list_rule(const char *rel) {
     if (!strcmp(rel, "world/ik_data/field/area/field_scene_area/field_scene_area_array.bin")) return &k_za_areas;
+    if (!strcmp(rel, "ik_event/bin/npc_talk_data/npc_talk_data.bin")) return &k_za_talk;
     if (starts(rel, "ik_event/bin/quest/") && ends(rel, "_quest.bin")) return &k_za_quests;
     if (starts(rel, "bin/event/event_progress/quest_list_") && ends(rel, ".bin")) return &k_pla_quests;
     if (!strcmp(rel, "bin/pokemon/data/poke_add.bin")) return &k_pla_presets;
@@ -959,7 +1049,8 @@ bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
     bool trpfd = !strcmp(rel, "arc/data.trpfd");
     bool gfpak = ends(rel, ".gfpak");
     bool trscn = starts(rel, "world/") && ends(rel, ".trscn");
-    if (!lr && !kr && !msg && !trpfd && !gfpak && !trscn) return false;
+    bool db = db_table(rel);
+    if (!lr && !kr && !msg && !trpfd && !gfpak && !trscn && !db) return false;
     const char *dirs[MODS_MAX];
     int nd = mod_romfs_dirs(dirs, MODS_MAX);
     if (nd < 2) return false;
@@ -996,6 +1087,7 @@ bool mod_romfs_merged(const char *rel, const uint8_t **data, uint64_t *size) {
             if (lr) { Blob o; if ((made = merge_list(rel, a, who, n, hb ? &base : NULL, lr, &o))) remember(rel, o); }
             else if (kr) { Blob o; if ((made = merge_keyed(rel, a, who, n, kr, &o))) remember(rel, o); }
             else if (trpfd) { Blob o; if ((made = merge_trpfd(a, who, n, &o))) remember(rel, o); }
+            else if (db) { Blob o; if ((made = merge_db(rel, a, who, n, &o))) remember(rel, o); }
             else if (trscn) { Blob o; if ((made = merge_trscn(rel, a, who, n, &o))) remember(rel, o); }
             else if (gfpak) { Blob o; if ((made = merge_gfpak(rel, a, who, n, hb ? &base : NULL, &o))) remember(rel, o); }
             else {
