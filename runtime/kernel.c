@@ -6,6 +6,9 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <sys/prctl.h>
+#endif
+#ifdef __linux__
 #include <sched.h>
 #include <sys/syscall.h>
 #endif
@@ -443,6 +446,13 @@ void rt_unwind_point(void) {
 static void *thread_main(void *arg) {
     KThread *t = arg;
     t_cur = t;
+#ifdef __linux__
+    {  // (the host thread named after the game's: handle and priority - "g11a-p44" in top / perf, beside the CreateThread log)
+        char nm[16];
+        snprintf(nm, sizeof nm, "g%x-p%d", t->handle, t->prio);
+        prctl(PR_SET_NAME, nm);
+    }
+#endif
 #ifdef __linux__
     t->host_tid = (int)syscall(SYS_gettid);
 #endif
