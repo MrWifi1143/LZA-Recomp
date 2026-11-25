@@ -15,6 +15,9 @@
 //    own (renderer_present_count) count the ones it has shown.
 #include <SDL3/SDL.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,6 +104,9 @@ static void *render_main(void *arg) {
     uint64_t idle_seq = 0;  // renderer_fence_seq when the queue last ran empty with everything submitted
     on_render_thread = true;
     crash_handler_install();
+#ifdef __linux__
+    prctl(PR_SET_NAME, "render");
+#endif
     pthread_mutex_lock(&lk);
     for (;;) {
         while (qhead == qtail) {
