@@ -10,7 +10,8 @@
 // Aspect ratio (Settings.ultrawide, "Fill the window"): a window wider than 16:9 is filled, Hor+ - the render targets
 // take its shape (reshape_allowed: Legends: Arceus; Legends Z-A makes its screen that shape itself, g_game_image_aspect),
 // the scene camera sees as much more to the sides (Arceus: g_wide_aspect, hle/pla_wide.c; Z-A: hle/za_fixes.c) and the
-// interface stays a centred 16:9 box (nvn/vulkan/exec.c draw_). A window taller than 16:9 keeps 16:9 with bars.
+// interface stays a centred 16:9 box (nvn/vulkan/exec.c draw_). A window taller than 16:9 (16:10: Steam Deck, laptops)
+// is filled too, Vert+: the camera keeps its horizontal field of view and sees more above and below (Arceus).
 // Test overrides: LARECOMP_SCALE=<f> (render height = 1080 x f), LARECOMP_WIDE_TEST=<f> (forced shape: the image that
 // much wider than 16:9, fitted to the window - as "Fill the window" would make it for a window of that shape).
 // A plugin's render height (plugin.h set_render_height: a VR mod's headset resolution) comes before the setting.

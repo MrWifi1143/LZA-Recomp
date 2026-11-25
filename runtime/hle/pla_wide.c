@@ -1,7 +1,10 @@
 // Ultrawide (Settings.ultrawide, Aspect ratio "Fill the window"): Legends: Arceus' scene camera made as wide as the
 // image. With a window wider than 16:9 the render targets take the window's shape (nvn/output_scale.c: g_wide_aspect,
 // the image's aspect, 0 while it is 16:9) and the interface stays in a centred 16:9 box (nvn/vulkan/exec.c draw_);
-// the camera keeps its vertical field of view and sees as much more to the sides (Hor+).
+// the camera keeps its vertical field of view and sees as much more to the sides (Hor+). A window taller than 16:9
+// (16:10: Steam Deck, laptops) is filled too: the camera keeps its horizontal field of view instead and sees more above
+// and below (Vert+) - the vertical field of view it is given after the update is widened to match (vert_plus), the
+// game's own put back before the next update (its zoom, cutscenes' lenses: the game's value goes on changing).
 //
 // The render camera's update 0x7002994b70 (x0 = the camera; twice a frame; the one LegendsVR drives) keeps the vertical
 // field of view at +0x23c (radians) and the aspect at +0x240; the projection is made from them later in the frame (the
@@ -27,6 +30,31 @@ int warp_cam_hook(Cpu *c, uint64_t addr);  // (hle/warp.c)
 
 static float g_put;  // the aspect last put in a camera (0: none)
 
+// Vert+ (a screen taller than 16:9): the vertical field of view each camera had from the game, and the one put there
+typedef struct { uintptr_t cam; float game, ours; } TallFov;
+static TallFov g_tall[8];
+static TallFov *tall_of(uintptr_t cam, bool add) {
+    for (int i = 0; i < 8; i++) if (g_tall[i].cam == cam) return &g_tall[i];
+    if (!add) return NULL;
+    for (int i = 0; i < 8; i++) if (!g_tall[i].cam) { g_tall[i].cam = cam; return &g_tall[i]; }
+    g_tall[0].cam = cam;
+    return &g_tall[0];
+}
+static void tall_before(float *cam) {  // the game's own field of view back (if it is still ours)
+    TallFov *t = tall_of((uintptr_t)cam, false);
+    if (t && fabsf(cam[CAM_FOV / 4] - t->ours) < 1e-6f) cam[CAM_FOV / 4] = t->game;
+    if (t) t->cam = 0;
+}
+static void tall_after(float *cam, float want) {  // taller than 16:9: as wide as the game's at 16:9, so higher
+    if (!(want > 0 && want < 16.0f / 9.0f * 0.995f)) return;
+    float f = cam[CAM_FOV / 4];
+    if (!(f > 0.01f && f < 3.0f)) return;
+    float g = 2.0f * atanf(tanf(f * 0.5f) * (16.0f / 9.0f) / want);
+    TallFov *t = tall_of((uintptr_t)cam, true);
+    t->game = f, t->ours = g;
+    cam[CAM_FOV / 4] = g;
+}
+
 static bool widen(float *a, float want) {  // (want 0: the game's 16:9)
     bool ours = fabsf(*a - 16.0f / 9.0f) < 0.002f || (g_put > 0 && fabsf(*a - g_put) < 0.002f);
     if (!ours) return false;
@@ -40,14 +68,16 @@ static int cam_hook(Cpu *c, uint64_t addr) {
     float want = g_wide_aspect;
     if (g_plugin_render_shape > 0 || (!want && !g_put)) return 0;
     float *cam = (float *)(uintptr_t)c->x[0], *a = cam + CAM_ASPECT / 4;
+    tall_before(cam);
     if (!widen(a, want)) return 0;
     rt_call_original(c, addr);
     widen(a, want);
+    tall_after(cam, want);
     static float logged;
     if (want != logged) {
         gameui_set_screen(want > 0 ? want / (16.0f / 9.0f) : 1.0f);  // (the HUD at the real edges: hle/gameui.c)
-        if (want) LOG("[wide] scene camera aspect %.4f (16:9 x %.3f; field of view %.1f degrees high)\n", want, want / (16.0f / 9.0f),
-                      cam[CAM_FOV / 4] * 57.29578f);
+        if (want) LOG("[wide] scene camera aspect %.4f (16:9 x %.3f; field of view %.1f degrees high%s)\n", want, want / (16.0f / 9.0f),
+                      cam[CAM_FOV / 4] * 57.29578f, want < 16.0f / 9.0f ? ", taller: Vert+" : "");
         else LOG("[wide] scene camera aspect 16:9 again\n");
         logged = want;
     }

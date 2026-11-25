@@ -99,7 +99,7 @@ typedef struct {
     uint64_t pane_draw;          // nn::ui2d::Pane::Draw(this, DrawInfo&, CommandBuffer&) - every pane type's (images, copies)
 } GameUiGame;
 void gameui_init(const GameUiGame *g);
-// The screen's shape for the interface: wider than 16:9 by k (1: 16:9 or narrower). Set by each game's ultrawide code.
+// The screen's shape for the interface: wider than 16:9 by k (1: 16:9; < 1: taller - 16:10). Set by each game's ultrawide code.
 void gameui_set_screen(float k);
 // (cmdbuf.c) what else the draws recorded now carry - a pane's image (id, gameui_image_path) and a copy's placement
 // (f: x / y offset and scale in the layout's projected space -1..1, the pane's centre x / y there); changes number v
