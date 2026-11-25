@@ -5817,7 +5817,9 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!composite) {  // (the box: the largest 16:9 in the image, centred; the whole target maps onto it)
             int pw, ph;
             pass_size(&pw, &ph);
-            float bw = fminf(img_w, img_h * (16.0f / 9.0f)), bh = fminf(img_h, img_w * (9.0f / 16.0f));
+            extern volatile float g_plugin_overlay_scale;  // (runtime/plugin.c: a VR mod's interface size)
+            float k = g_plugin_render_shape > 0 && g_plugin_overlay_scale > 0 ? g_plugin_overlay_scale : 1.0f;
+            float bw = fminf(img_w, img_h * (16.0f / 9.0f)) * k, bh = fminf(img_h, img_w * (9.0f / 16.0f)) * k;
             vp_sx = bw / rt0->width, vp_sy = bh / rt0->height;
             vp_ox = (pw - bw) * 0.5f;
             vp_oy = (ph - bh) * 0.5f;
