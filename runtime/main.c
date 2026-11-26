@@ -267,6 +267,12 @@ int main(int argc, char **argv) {
     // started the game attach; any of the user's own processes may now (LARECOMP_DEBUGGABLE=0: as the system says)
     if (!getenv("LARECOMP_DEBUGGABLE") || atoi(getenv("LARECOMP_DEBUGGABLE")) != 0) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
 #endif
+#if defined(__linux__) && defined(PR_SET_TIMERSLACK)
+    // Timed sleeps wake when asked, not up to 50 us later (Linux's default timer slack, which every thread made from here
+    // inherits): the present pacing's sleep lands close to the frame's time, so its last-moment spin can be short
+    // (nvn/objects.c present_pace). LARECOMP_TIMER_SLACK_NS=<n>: another slack (research).
+    prctl(PR_SET_TIMERSLACK, getenv("LARECOMP_TIMER_SLACK_NS") ? strtoul(getenv("LARECOMP_TIMER_SLACK_NS"), NULL, 10) : 1ul, 0, 0, 0);
+#endif
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--oodle-server")) {  // (its replies use the real stdout, which plat_init points at the log)
             extern int g_oodle_out_fd;
