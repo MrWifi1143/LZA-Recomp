@@ -40,6 +40,12 @@ struct KThread {
     KThread *wnext;
     KThread *snext;        // in WaitSynchronization (g_syncwaiters)
     pthread_cond_t cond;   // each thread sleeps on its own condition; wakers signal it directly
+    // kwait's wake-up count (bumped by wake() under g_klock; a waiter spins on it before it sleeps) and whether it
+    // sleeps on cond (only then is cond signalled - after g_klock is let go: kernel.c kpost)
+    uint32_t wseq;
+    bool ksleeping;
+    pthread_cond_t core_cv;
+    uint64_t kc_t0;         // ([kstats]) when it took its core (TSC)
     // in-place reboot (kernel_stop_threads): thread_main's setjmp point, where the thread unwinds to and ends
     jmp_buf unwind;
     bool started, finished;
