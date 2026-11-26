@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>  // (rt_restart_process: CreateProcess)
 #endif
@@ -256,6 +259,12 @@ void rt_restart_process(int to_launcher) {
 
 int main(int argc, char **argv) {
     g_argc = argc, g_argv = argv;
+#ifdef __linux__
+    // Timed sleeps wake when asked, not up to 50 us later (Linux's default timer slack, which every thread made from here
+    // inherits): the present pacing's sleep lands close to the frame's time, so its last-moment spin can be short
+    // (nvn/objects.c present_pace). LARECOMP_TIMER_SLACK_NS=<n>: another slack (research).
+    prctl(PR_SET_TIMERSLACK, getenv("LARECOMP_TIMER_SLACK_NS") ? strtoul(getenv("LARECOMP_TIMER_SLACK_NS"), NULL, 10) : 1ul, 0, 0, 0);
+#endif
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--oodle-server")) {  // (its replies use the real stdout, which plat_init points at the log)
             extern int g_oodle_out_fd;

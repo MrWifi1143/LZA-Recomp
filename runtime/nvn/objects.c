@@ -988,6 +988,19 @@ NVN(nvnQueueAcquireTexture) {
 }
 // Frame pacing: on the console a present waits for the window's present interval in vsyncs (Let's Go: 2, 30 fps).
 // Without it the game ran at ~240 fps and its audio stuttered. LARECOMP_FPS=<n> paces at n fps instead (0: off).
+// The spin at the end of the pacing wait: a sleep wakes a little late (Linux: the timer slack is 1 ns here, main.c - what
+// is left is the wake-up, tens of us), and the spin covers that. It
+// was 0.3 ms a frame - spinning, ~2% of the game's CPU at 60 fps on a handheld; 50 us on Linux now (Windows keeps 0.3 ms: no slack setting there). LARECOMP_PACE_SPIN_US=<n> (research).
+#ifdef __linux__
+#define PACE_SPIN_DEFAULT_NS 50000  // (Steam Frame, Arceus temple at 60: CPU 18.5 -> 18.15 ms a frame; no frame later)
+#else
+#define PACE_SPIN_DEFAULT_NS 300000
+#endif
+static uint64_t pace_spin_ns(void) {
+    static int64_t ns = -1;
+    if (ns < 0) ns = ENV("LARECOMP_PACE_SPIN_US") ? atol(ENV("LARECOMP_PACE_SPIN_US")) * 1000 : PACE_SPIN_DEFAULT_NS;
+    return (uint64_t)ns;
+}
 static void present_pace(int interval) {
     static int fps = -1;
     static uint64_t next;
@@ -1051,7 +1064,7 @@ static void present_pace(int interval) {
         // (scaled to the time left: near the frame rate's limit - 144 on a game that does ~170 - holding the core early
         // took ~0.5-0.8 ms a frame from the threads sharing it and more frames came late, 2.75% -> 4.4% over 110% of
         // the period; there the take-back has little to wait for anyway)
-        uint64_t left = next > now ? next - now : 0, hold = (uint64_t)margin < left / 4 ? (uint64_t)margin : left / 4, spin = 300000 < left / 8 ? 300000 : left / 8;
+        uint64_t left = next > now ? next - now : 0, hold = (uint64_t)margin < left / 4 ? (uint64_t)margin : left / 4, spin = pace_spin_ns() < left / 8 ? pace_spin_ns() : left / 8;
         uint64_t until = left > hold ? next - hold : now;  // (a late frame: no wait, the take-back measured alone)
         kernel_block_begin();
         if (until > now) plat_sleep_until_ns(until);
