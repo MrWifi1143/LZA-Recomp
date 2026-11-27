@@ -1455,7 +1455,10 @@ extern "C" void launcher_lg_run(const char *root) {
         ImGui::Combo(T("In background", "Em segundo plano"), &bg_i, bg_names, 3);
         // (runtime/discord.c: "Playing" with the area and frame rate on the player's Discord profile; applies at once)
         ImGui::Checkbox(T("Show what you're playing on Discord", "Mostrar o que você está jogando no Discord"), &g_settings.discord_presence);
-        ImGui::Checkbox(T("Check for updates at start", "Procurar atualizações ao iniciar"), &g_settings.check_updates);
+        if (update_by_launcher())  // (runtime/update.c: no look of its own then)
+            ImGui::TextDisabled("%s", T("RecompLauncher keeps this game up to date", "O RecompLauncher mantém este jogo atualizado"));
+        else
+            ImGui::Checkbox(T("Check for updates at start", "Procurar atualizações ao iniciar"), &g_settings.check_updates);
         // (runtime/hle/pla_bootlogo.c: straight to the title)
         ImGui::Checkbox(T("Skip the Game Freak logo at start", "Pular o logo da Game Freak ao iniciar"), &g_settings.skip_logo);
         const char *const pk_names[] = {T("Off", "Desligado"), T("This PC", "Este PC"), T("Network", "Rede")};
