@@ -24,17 +24,16 @@
       "id": "keys",
       "label": "prod.keys, dumped from your own Switch (Lockpick_RCM).",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "prepare": {
-    "program": ["PLARecomp.exe", "PLARecomp"],
+    "program": ["PLARecomp.exe", "LZA-Recomp-PLA-linux-x86_64.AppImage", "PLARecomp"],
     "args": ["--prepare", "--game={input:game}", "--game={input:update}", "--keys={input:keys}"],
-    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)",
-    "timeout": 10800
+    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)"
   },
   "start": {
-    "program": ["PLARecomp.exe", "PLARecomp"]
+    "program": ["PLARecomp.exe", "LZA-Recomp-PLA-linux-x86_64.AppImage", "PLARecomp"]
   },
   "config": [
     {
@@ -42,26 +41,26 @@
       "format": "ini",
       "file": [
         { "path": "{install}/larecomp.ini", "if": "{install}/PLARecomp.exe" },
-        { "path": "{install}/larecomp.ini", "if": "{install}/PLARecomp" },
+        { "path": "{data}/larecomp.ini", "if": "{install}/lasrecomp" },
         { "path": "{local}/plarecomp/larecomp.ini" }
       ]
     }
   ],
-  "saves": ["{install}/save", "{local}/plarecomp/save"],
+  "saves": ["{install}/save", "{data}/save"],
   "folders": {
     "data": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}", "if": "{install}/PLARecomp" },
+      { "path": "{data}", "if": "{install}/lasrecomp" },
       { "path": "{local}/plarecomp" }
     ],
     "saves": [
       { "path": "{install}/save", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}/save", "if": "{install}/PLARecomp" },
+      { "path": "{data}/save", "if": "{install}/lasrecomp" },
       { "path": "{local}/plarecomp/save" }
     ],
     "logs": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}", "if": "{install}/PLARecomp" },
+      { "path": "{data}", "if": "{install}/lasrecomp" },
       { "path": "{local}/plarecomp" }
     ]
   },
