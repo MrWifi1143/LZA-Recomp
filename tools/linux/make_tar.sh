@@ -57,10 +57,11 @@ cat > "$D/$NAME" <<EOF
 # $NAME: starts the game with its own libraries (lib/: glibc, SDL 3, FFmpeg, shaderc ...) through
 # lib/ld-linux-x86-64.so.2, so it runs on any recent x86-64 Linux, immutable ones too; the GPU driver is the system's.
 # This folder is where it keeps the game files it sets up, the saves and the settings: keep it somewhere you can write
-# to. Extra arguments go to the game (e.g. --play skips the start screen).
+# to; RecompLauncher puts them in its {data} (RECOMPLAUNCHER_DATA). Extra arguments go to the game (e.g. --play skips
+# the start screen).
 HERE=\$(cd "\$(dirname "\$(readlink -f "\$0")")" && pwd)
 export LARECOMP_LOADER="\$HERE/lib/ld-linux-x86-64.so.2" LARECOMP_SELF="\$HERE/lasrecomp"
-export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\$HERE}"
+export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\${RECOMPLAUNCHER_DATA:-\$HERE}}"
 exec "\$LARECOMP_LOADER" --library-path "\$HERE/lib" "\$LARECOMP_SELF" "\$@"
 EOF
 chmod +x "$D/$NAME"
