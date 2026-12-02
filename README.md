@@ -51,7 +51,8 @@ driver, ~25 GB free disk space during setup.
 **AppImage** (any recent x86-64 distro, Steam Deck / SteamOS and other immutable ones too): download
 `LZA-Recomp-PLA-linux-x86_64-v<version>.AppImage` from the releases, make it executable (`chmod +x`, or the file
 manager's Properties) and open it, then set up the game as on Windows (steps 2-5 above). The AppImage itself is never
-written to: settings, saves, game files and caches are in `~/.local/share/plarecomp`. It needs FUSE (`libfuse2` /
+written to: settings, saves, game files and caches are in `~/.local/share/plarecomp` (installed by RecompLauncher: in
+the game's `recompdata` folder). It needs FUSE (`libfuse2` /
 `fuse3`); without it, start it with `--appimage-extract-and-run`.
 
 **From source:** one line in a terminal (Arch / Manjaro / EndeavourOS, Debian 13+ / Ubuntu 25.04+ and their derivatives, Fedora): it
