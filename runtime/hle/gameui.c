@@ -37,7 +37,7 @@ uint64_t renderer_present_count(void);
 
 static GameUiGame G;
 static bool g_on;
-static float g_screen_k = 1.0f;  // (wider than 16:9 by: gameui_set_screen)
+static float g_screen_k = 1.0f;  // (wider than 16:9 by, < 1: taller - gameui_set_screen)
 
 // ---------------------------------------------------------------- the edits asked for
 #define NRULE 768
@@ -357,7 +357,7 @@ static void screen_k(uint64_t di, float lw, float lh, float *kx, float *ky) {
     if (G.di_target) {
         int32_t w = *(int32_t *)(uintptr_t)(di + G.di_target), h = *(int32_t *)(uintptr_t)(di + G.di_target + 4);
         if (w > 0 && h > 0 && w < 32768 && h < 32768) a = (float)w / (float)h;
-    } else if (g_screen_k > 1.0f) {
+    } else if (fabsf(g_screen_k - 1.0f) > 0.005f) {
         a = g_screen_k * 16.0f / 9.0f;
     }
     float la = lh > 0 ? lw / lh : 16.0f / 9.0f;
@@ -547,7 +547,7 @@ static int draw_hook(Cpu *c, uint64_t addr) {
     uint32_t mode = 0;
     float kx = 1, ky = 1, proj[2];
     bool wide = false;
-    if (!fit && l && l->root && (g_screen_k > 1.005f || G.di_target)) {
+    if (!fit && l && l->root && (fabsf(g_screen_k - 1.0f) > 0.005f || G.di_target)) {
         // (any other layout on a screen that isn't 16:9: the box, its panes as big as the layout over the whole screen -
         // told by their own shape, not exec.c's guesses for draws it knows nothing of: a plain white sheet drawn after
         // the blurred backdrop was taken for a screen fill and stretched - Z-A's Settings)
@@ -1041,7 +1041,8 @@ static void builtin_wide(void) {
     }
 }
 void gameui_set_screen(float k) {
-    g_screen_k = k > 1.0f ? k : 1.0f;
+    // (taller than 16:9 - 16:10 - k < 1: the interface stays in the 16:9 box across the middle, no HUD piece moved)
+    g_screen_k = k > 0.0f ? k : 1.0f;
     if (!g_on) return;  // (gameui_init does it)
     if (g_screen_k > 1.005f && !ENV("LARECOMP_GAMEUI_NOWIDE")) builtin_wide();
     else gameui_unset(NULL, NULL, GUI_OWNER_BUILTIN);

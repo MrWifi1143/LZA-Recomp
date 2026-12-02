@@ -225,7 +225,8 @@ static int timeline_step(Cpu *c, uint64_t addr) {
 // window's, below), multiples of 8. LARECOMP_ZA_RES=<w>x<h> sets it directly.
 //
 // Ultrawide (Settings.ultrawide, "Fill the window"; at the next start): a window wider than 16:9 - or the display, when
-// the game goes fullscreen - makes the screen that shape, Hor+: the same height, the world seen wider. Every pass follows
+// the game goes fullscreen - makes the screen that shape, Hor+: the same height, the world seen wider. A window taller
+// than 16:9 (16:10: Steam Deck, laptops) too, Vert+: the world as wide as at 16:9, more of it above and below. Every pass follows
 // the screen size, but the game keeps its cameras at 16:9 (the image came out stretched across) - wide_cam_hook below
 // widens them - and its interface's 1920 x 1080 layout space is stretched to the screen: drawn into a centred 16:9 box
 // instead (nvn/vulkan/exec.c draw_). The window then shows the image fitted at its shape (output_scale.c,
@@ -261,7 +262,7 @@ static void za_screen_size(uint64_t *w, uint64_t *h) {
     double shape = g_plugin_render_shape > 0 ? g_plugin_render_shape : 16.0 / 9.0;
     if (!(g_plugin_render_shape > 0) && g_settings.ultrawide) {
         double a = window_aspect();
-        if (a > 16.0 / 9.0 * 1.005) shape = a;  // (wider only: a taller window keeps 16:9, with bars)
+        if (a > 0 && fabs(a / (16.0 / 9.0) - 1.0) > 0.005) shape = a;  // (wider: Hor+; taller - 16:10: Vert+)
     }
     if (g_plugin_render_height) lines = g_plugin_render_height;
     else if (g_settings.res_height > 0) lines = g_settings.res_height;
@@ -308,7 +309,9 @@ static int res_scale_hook(Cpu *c, uint64_t addr) {
 // each one's projection from its field of view (+0x19c, radians, vertical) and aspect (+0x1a0) inside, so the aspect is
 // set before it runs: on the cameras whose aspect is the game's 16:9 (or already ours) only - a shadow map's or a
 // reflection's of another shape keep theirs. Hor+: the vertical field of view stays, the sides see more. (A VR plugin's
-// shape: the plugin sets the cameras itself.)
+// shape: the plugin sets the cameras itself.) A screen taller than 16:9 (16:10): Vert+ - the horizontal field of view
+// stays, so the vertical one is widened for the update (the projection is made inside it) and the game's put back after
+// (the game's value goes on changing: zoom, cutscenes' lenses).
 #define ZA_CAM_UPDATE 0x70018cff60ull
 // Speech bubbles (runtime/bubble.h) are placed with the scene camera: of the cameras this update serves, the one looking
 // at the player - its target (+0x280) the player's head, ~1.5 m over the feet (the others: interface cameras at the
@@ -335,17 +338,34 @@ static void bubble_cam(uint64_t cam) {
     bubble_camera(e);
 }
 static int wide_cam_hook(Cpu *c, uint64_t addr) {
-    (void)addr;
     extern volatile float g_plugin_render_shape;
-    if (g_bubble_cam) bubble_cam(c->x[0]);
-    if (g_plugin_render_shape > 0 || !g_wide_cam) return 0;
+    if (g_plugin_render_shape > 0 || !g_wide_cam) {
+        if (g_bubble_cam) bubble_cam(c->x[0]);
+        return 0;
+    }
     float *a = (float *)(uintptr_t)(c->x[0] + 0x1a0);
-    if (fabsf(*a - 16.0f / 9.0f) < 0.002f) {
+    bool game = fabsf(*a - 16.0f / 9.0f) < 0.002f, ours = fabsf(*a - g_wide_cam) < 0.002f;
+    if (game) {
         static int said;
         if (!said++) LOG("[wide] scene camera aspect %.4f -> %.4f (field of view %.1f degrees high)\n", *a, g_wide_cam, a[-1] * 57.29578f);
         *a = g_wide_cam;
     }
-    return 0;
+    float f = a[-1];
+    if (!(game || ours) || g_wide_cam >= 16.0f / 9.0f * 0.995f || !(f > 0.01f && f < 3.0f)) {
+        if (g_bubble_cam) bubble_cam(c->x[0]);
+        return 0;
+    }
+    // taller than 16:9: as wide as the game's at 16:9, so higher
+    float g = 2.0f * atanf(tanf(f * 0.5f) * (16.0f / 9.0f) / g_wide_cam);
+    a[-1] = g;
+    if (g_bubble_cam) bubble_cam(c->x[0]);  // (with the field of view the picture has)
+    rt_call_original(c, addr);
+    bool kept = fabsf(a[-1] - g) < 1e-6f;
+    if (kept) a[-1] = f;  // (the game's own back - unless the update set a new one itself)
+    static int said;
+    if (!said++) LOG("[wide] taller than 16:9: field of view %.1f -> %.1f degrees high (Vert+)%s\n", f * 57.29578f, g * 57.29578f,
+                     kept ? "" : " - the update set its own");
+    return 1;
 }
 void za_bubble_cam_on(void) {  // (the first speech bubble: runtime/hle/modapi.c)
     if (g_bubble_cam) return;
@@ -356,17 +376,17 @@ static void za_wide_engage(uint64_t sw, uint64_t sh) {
     extern volatile float g_plugin_render_shape;
     extern volatile float g_game_image_aspect;  // (nvn/output_scale.c)
     double a = (double)sw / (double)sh;
-    if (g_plugin_render_shape > 0 || !g_settings.ultrawide || a <= 16.0 / 9.0 * 1.005) {
+    if (g_plugin_render_shape > 0 || !g_settings.ultrawide || fabs(a / (16.0 / 9.0) - 1.0) <= 0.005) {
         if (g_settings.ultrawide && !(g_plugin_render_shape > 0))
-            LOG("[wide] fill the window: the window is 16:9 or narrower - 16:9 (%llux%llu)\n", (unsigned long long)sw, (unsigned long long)sh);
+            LOG("[wide] fill the window: the window is 16:9 - 16:9 (%llux%llu)\n", (unsigned long long)sw, (unsigned long long)sh);
         return;
     }
     g_wide_cam = (float)a, g_game_image_aspect = (float)a;
-    gameui_set_screen((float)(a / (16.0 / 9.0)));  // (the HUD at the real edges: runtime/hle/gameui.c)
+    gameui_set_screen((float)(a / (16.0 / 9.0)));  // (the HUD at the real edges - taller: in the 16:9 band across the middle)
     static bool hooked;
     if (!hooked) hooked = true, rt_register_fnhook_at(ZA_CAM_UPDATE, wide_cam_hook);
-    LOG("[wide] fill the window: screen %llux%llu, shape %.3f x 16:9, scene camera aspect %.4f; interface in a centred 16:9 box\n",
-        (unsigned long long)sw, (unsigned long long)sh, a / (16.0 / 9.0), a);
+    LOG("[wide] fill the window: screen %llux%llu, shape %.3f x 16:9, scene camera aspect %.4f%s; interface in a centred 16:9 box\n",
+        (unsigned long long)sw, (unsigned long long)sh, a / (16.0 / 9.0), a, a < 16.0 / 9.0 ? " (taller: Vert+)" : "");
 }
 
 // The engine's system config (read by 0x7001b2fc30 (config table, engine info, ...) into the info struct): +0x10 / +0x18
