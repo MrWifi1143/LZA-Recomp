@@ -7,7 +7,7 @@
   <img alt="Platforms: Windows and Linux" src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2EA44F?style=for-the-badge">
 </p>
 <p align="center">
-  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+  <a href="https://recomplauncher.com/game/pla-recomp-2"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
 
 A native PC port of **Pokémon Legends: Arceus** (Nintendo Switch, update 1.1.1) by **static recompilation**: the game's
@@ -51,7 +51,8 @@ driver, ~25 GB free disk space during setup.
 **AppImage** (any recent x86-64 distro, Steam Deck / SteamOS and other immutable ones too): download
 `LZA-Recomp-PLA-linux-x86_64-v<version>.AppImage` from the releases, make it executable (`chmod +x`, or the file
 manager's Properties) and open it, then set up the game as on Windows (steps 2-5 above). The AppImage itself is never
-written to: settings, saves, game files and caches are in `~/.local/share/plarecomp`. It needs FUSE (`libfuse2` /
+written to: settings, saves, game files and caches are in `~/.local/share/plarecomp` (installed by RecompLauncher: in
+the game's `recompdata` folder). It needs FUSE (`libfuse2` /
 `fuse3`); without it, start it with `--appimage-extract-and-run`.
 
 **From source:** one line in a terminal (Arch / Manjaro / EndeavourOS, Debian 13+ / Ubuntu 25.04+ and their derivatives, Fedora): it

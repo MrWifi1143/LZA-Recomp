@@ -332,9 +332,70 @@ static bool build_code(void) {
     return true;
 }
 
+// What a launcher's full setup was made from (--prepare): each --game path (the game, then the update / DLC ones) and
+// its size (a folder: its files' total, a few levels deep), one per line. Written last, through a temp file; any full
+// setup deletes it first, so a cut-off one never looks done. Another copy picked, or none recorded: set up again.
+#define STAMP "extracted.stamp"  // (in the data root)
+static char g_inputs[4][1024];
+static int g_ninputs;
+void setup_prepare_input(const char *path) {
+    if (path && *path && g_ninputs < 4) snprintf(g_inputs[g_ninputs++], sizeof g_inputs[0], "%s", path);
+}
+
+static uint64_t input_size(const char *p, int depth) {
+    struct stat st;
+    if (stat(p, &st)) return 0;
+    if (!S_ISDIR(st.st_mode)) return (uint64_t)st.st_size;
+    uint64_t n = 0;
+    DIR *d = depth < 5 ? opendir(p) : NULL;
+    if (!d) return 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char sub[1100];
+        snprintf(sub, sizeof sub, "%s/%s", p, e->d_name);
+        n += input_size(sub, depth + 1);
+    }
+    closedir(d);
+    return n;
+}
+
+static void stamp_text(const char *game, char *out, size_t size) {
+    size_t len = 0;
+    out[0] = 0;
+    for (int i = -1; i < g_ninputs && len < size; i++) {
+        const char *in = i < 0 ? game : g_inputs[i];
+        char p[4096];
+        if (!realpath(in, p)) snprintf(p, sizeof p, "%s", in);
+        for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+        len += (size_t)snprintf(out + len, size - len, "%s\t%llu\n", p, (unsigned long long)input_size(in, 0));
+    }
+}
+
+static bool stamp_matches(const char *game) {
+    char want[8192], have[8192];
+    stamp_text(game, want, sizeof want);
+    FILE *f = fopen(STAMP, "rb");
+    if (!f) return false;
+    size_t n = fread(have, 1, sizeof have - 1, f);
+    fclose(f);
+    have[n] = 0;
+    return !strcmp(want, have);
+}
+
+static void stamp_write(const char *game) {
+    char t[8192];
+    stamp_text(game, t, sizeof t);
+    FILE *f = fopen(STAMP ".tmp", "wb");
+    bool ok = f && fputs(t, f) >= 0;
+    if (f && fclose(f)) ok = false;
+    remove(STAMP);  // (Windows: rename doesn't replace)
+    if (!ok || rename(STAMP ".tmp", STAMP)) remove(STAMP ".tmp");
+}
+
 static void *setup_thread(void *arg) {
     (void)arg;
     g_progress = 0;
+    if (g_folder[0]) remove(STAMP);  // (a full setup: the game files about to go)
     if (!g_folder[0]) {  // only the game code (files set up already, e.g. a new version of the app)
         if (game_pla_unsupported(ROOT "/exefs")) g_state = SETUP_FAIL_PLA_VERSION;  // (not built for nothing)
         else if (game_romfs_broken()) g_state = SETUP_FAIL_ROMFS;
@@ -444,9 +505,21 @@ int setup_prepare(const char *game, FILE *out) {
                                        "Your update file is damaged or altered (what's in it doesn't match its own checksum): dump the 1.1.1 update again from your Switch",
                                        "Your game files are intact, but the base game and the update don't fit together (or are packed in a way the setup doesn't "
                                        "expect): please send lasrecomp.log in a bug report on Discord; a fresh dump of the base game may also help"};
-    if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
-    LOG("[setup] --prepare %s\n", game);
-    setup_start(game);
+    // (RecompLauncher runs this again after every new release: set up with this version's game code - nothing to do;
+    // set up, the code from another version - only the code again, from extracted/, as the start screen does; set up
+    // from another copy than the one given, or not by a launcher's setup step - all set up again from `game`)
+    bool other = game && *game && !stamp_matches(game);
+    if (other) LOG("[setup] --prepare: %s isn't what the game files were set up from - setting up again\n", game);
+    if (!other && setup_ready()) {
+        LOG("[setup] --prepare: already set up\n");
+        fprintf(out, "progress 1 Already built\n");
+        fflush(out);
+        return 0;
+    }
+    bool code_only = !other && game_ok(ROOT "/exefs") && !game_pla_unsupported(ROOT "/exefs") && is_file(ROOT "/romfs.bin") && !game_romfs_broken();
+    if (!code_only && (!game || !*game)) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
+    LOG("[setup] --prepare %s\n", code_only ? "(game files set up: the game code only)" : game);
+    setup_start(code_only ? NULL : game);
     int last_st = -1, last_pct = -1, last_min = -2;
     float p = 0;
     while (setup_running()) {
@@ -461,7 +534,12 @@ int setup_prepare(const char *game, FILE *out) {
         SDL_Delay(200);
     }
     int st = setup_state();
-    if (st == SETUP_DONE) { fprintf(out, "progress 1 Ready to play\n"); fflush(out); return 0; }
+    if (st == SETUP_DONE) {
+        if (!code_only) stamp_write(game);
+        fprintf(out, "progress 1 Ready to play\n");
+        fflush(out);
+        return 0;
+    }
     int k = st - SETUP_FAIL_NOT_FOUND;
     bool known = k >= 0 && k < (int)(sizeof fail / sizeof *fail);
     bool damaged = st == SETUP_FAIL_DAMAGED_BASE || st == SETUP_FAIL_DAMAGED_UPDATE;
