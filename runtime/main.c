@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
             if (!argv[i][6]) argv[++i] = "--";  // (the path: not the game root)
             if (keys) nxpkg_set_keys(v);  // (prod.keys for the .nsp / .xci: runtime/nxpkg.c)
             else if (!g_game) g_game = v;
-            else nxpkg_add_path(v), nup_add_path(v);  // (each reads its own: .nsp / .xci, .nup - runtime/nup.c)
+            else nxpkg_add_path(v), nup_add_path(v), setup_prepare_input(v);  // (each reads its own: .nsp / .xci, .nup - runtime/nup.c; recorded for extracted.stamp)
         }
     plat_init();
 #ifdef _WIN32
