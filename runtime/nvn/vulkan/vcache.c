@@ -26,7 +26,8 @@ typedef struct VEnt {
 } VEnt;
 #define NBUCKET 16384
 static VEnt *g_tab[NBUCKET];
-static uint64_t g_bytes;  // VRAM held
+uint64_t g_vcache_bytes;  // VRAM held (the [mem] line, device.c)
+#define g_bytes g_vcache_bytes
 static uint64_t g_frame;  // vk_frame_counter at the last lookup
 typedef struct { VkBuffer buf; VmaAllocation mem; uint64_t seq; } DeadBuf;
 static DeadBuf *g_dead;  // released buffers, destroyed once the GPU is past their last submission

@@ -1445,7 +1445,9 @@ void backend_present(NvnTexture *t) {
             LOG("[vk] t=%.1f frame %llu %.1f fps max %.0fms (%s)\n", now, (unsigned long long)total_frames,
                 frames / (now - last_fps_time), max_gap * 1000.0, renderer_stats());
             {   // memory every 30 s: a PC short of RAM swaps and the game crawls with the GPU idle (8 GB + integrated GPU,
-                // 2026-11-14 - the logs couldn't show it). The game's RAM, the PC's free RAM, the GPU heaps' use / budget.
+                // 2026-11-14 - the logs couldn't show it). The game's RAM, the PC's free RAM, the GPU heaps' use / budget
+                // (NVIDIA's "budget" is what is left, not a total: its 246 MB BAR heap read 226 / 162 / 98 with 19 / 83 /
+                // 147 MB used), the VRAM vertex cache and its write tracking (faults: the game's stores to a cached range).
                 static double mem_at;
                 if (now - mem_at >= 30) {
                     mem_at = now;
@@ -1463,9 +1465,16 @@ void backend_present(NvnTexture *t) {
                                           (unsigned long long)(bud[h].usage >> 20), (unsigned long long)(bud[h].budget >> 20));
                     }
                     extern unsigned vk_gmem_imported_mb(void);
-                    LOG("[mem] game %llu MB in RAM (%llu MB committed), PC %llu MB free of %llu; guest heap imported %u MB%s\n",
+                    extern uint64_t g_vcache_bytes;
+                    extern _Atomic uint64_t g_pagewatch_faults, g_pagewatch_protects;
+                    static uint64_t faults0, protects0;
+                    uint64_t faults = g_pagewatch_faults, protects = g_pagewatch_protects;
+                    LOG("[mem] game %llu MB in RAM (%llu MB committed), PC %llu MB free of %llu; guest heap imported %u MB%s; "
+                        "vertex cache %llu MB (%llu write faults, %llu protects in 30 s)\n",
                         (unsigned long long)rss, (unsigned long long)commit, (unsigned long long)avail, (unsigned long long)total,
-                        vk_gmem_imported_mb(), gpu);
+                        vk_gmem_imported_mb(), gpu, (unsigned long long)(g_vcache_bytes >> 20),
+                        (unsigned long long)(faults - faults0), (unsigned long long)(protects - protects0));
+                    faults0 = faults, protects0 = protects;
                 }
             }
         max_gap = 0;

@@ -41,6 +41,7 @@ static _Atomic uint32_t g_stamp[NPAGES];       // the write clock at its last tr
 static _Atomic uint32_t g_clock = 1;
 static _Atomic uint64_t g_prot[NPAGES / 64];   // read-only now (ours)
 static atomic_flag g_lock = ATOMIC_FLAG_INIT;
+_Atomic uint64_t g_pagewatch_faults, g_pagewatch_protects;  // (the [mem] line, nvn/vulkan/device.c)
 
 static inline void cpu_relax(void) {
 #if defined(__x86_64__)
@@ -75,6 +76,7 @@ bool pagewatch_fault(uint64_t addr) {
     lock();
     bool ours = atomic_load_explicit(&g_prot[p >> 6], memory_order_relaxed) & bit;
     if (ours) {
+        atomic_fetch_add_explicit(&g_pagewatch_faults, 1, memory_order_relaxed);
         atomic_fetch_or(&g_dirty[p >> 6], bit);
         atomic_store_explicit(&g_stamp[p], atomic_fetch_add(&g_clock, 1) + 1, memory_order_release);
         atomic_fetch_and(&g_prot[p >> 6], ~bit);
@@ -109,6 +111,7 @@ void pagewatch_protect(uint64_t a, uint64_t n) {
     uint64_t lo = a & ~(PAGE - 1), hi = (a + n + PAGE - 1) & ~(PAGE - 1);
     gpuheap_touch(lo, hi - lo);  // (an unbacked heap chunk backed first - gpuheap.c: backing it maps it read-write, which
     // would drop the protection unseen, and gpuheap_fault leaves faults in backed chunks to pagewatch_fault)
+    atomic_fetch_add_explicit(&g_pagewatch_protects, 1, memory_order_relaxed);
     lock();
     for (uint64_t pa = lo; pa < hi; pa += PAGE) {
         uint64_t p = pidx(pa), bit = 1ull << (p & 63);
