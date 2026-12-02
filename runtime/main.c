@@ -278,8 +278,9 @@ int main(int argc, char **argv) {
             bool keys = argv[i][2] == 'k';
             if (!v) continue;
             if (!argv[i][6]) argv[++i] = "--";  // (the path: not the game root)
-            if (keys) nxpkg_set_keys(v);  // (prod.keys for the .nsp / .xci: runtime/nxpkg.c)
-            else if (!g_game) g_game = v;
+            if (keys) { nxpkg_set_keys(v); continue; }  // (prod.keys for the .nsp / .xci: runtime/nxpkg.c)
+            setup_prepare_input(v);  // (--prepare: set up from these already? gamesetup.h)
+            if (!g_game) g_game = v;
             else nxpkg_add_path(v);
         }
     plat_init();

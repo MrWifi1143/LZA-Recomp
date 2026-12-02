@@ -419,12 +419,41 @@ void setup_start(const char *folder) {
     if (g_running) return;
     snprintf(g_folder, sizeof g_folder, "%s", folder ? folder : "");
     for (char *c = g_folder; *c; c++) if (*c == '\\') *c = '/';
+    if (g_folder[0]) remove(ROOT "/.prepared");  // (new game files: not what the last --prepare set up, until it's done)
     g_running = true;
     g_fail_file[0] = 0;
     g_state = SETUP_LOOKING;
     pthread_t t;
     pthread_create(&t, NULL, setup_thread, NULL);
     pthread_detach(t);
+}
+
+// --prepare's game files (the --game paths, in order: setup_prepare_input) as one line each with their size and time:
+// written to extracted/.prepared when a --prepare finished, so a run again with the same files (a launcher runs its
+// setup step after every new release) doesn't set them up again. Any new setup removes it first (setup_start).
+static char g_inputs[8][1024];
+static int g_ninputs;
+void setup_prepare_input(const char *path) {
+    if (g_ninputs < (int)(sizeof g_inputs / sizeof *g_inputs)) snprintf(g_inputs[g_ninputs++], sizeof g_inputs[0], "%s", path);
+}
+static void prepare_stamp(char *out, size_t n) {
+    size_t at = 0;
+    out[0] = 0;
+    for (int i = 0; i < g_ninputs && at < n; i++) {
+        struct stat st;
+        bool ok = stat(g_inputs[i], &st) == 0;
+        at += (size_t)snprintf(out + at, n - at, "%s\t%llu\t%lld\n", g_inputs[i], ok ? (unsigned long long)st.st_size : 0ULL,
+                               ok ? (long long)st.st_mtime : 0LL);
+    }
+}
+static bool prepare_stamp_matches(const char *want) {
+    char got[sizeof g_inputs + 512] = {0};
+    FILE *f = fopen(ROOT "/.prepared", "rb");
+    if (!f) return false;
+    size_t n = fread(got, 1, sizeof got - 1, f);
+    fclose(f);
+    got[n] = 0;
+    return want[0] && !strcmp(got, want);
 }
 
 int setup_prepare(const char *game, FILE *out) {
@@ -444,7 +473,18 @@ int setup_prepare(const char *game, FILE *out) {
                                        "expect): please send lasrecomp.log in a bug report on Discord; a fresh dump of the base game may also help"};
     if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
     LOG("[setup] --prepare %s\n", game);
-    setup_start(game);
+    char stamp[sizeof g_inputs + 512];
+    prepare_stamp(stamp, sizeof stamp);
+    bool same = prepare_stamp_matches(stamp), files = same && game_ok(ROOT "/exefs") && !game_za_unsupported(ROOT "/exefs") &&
+                                                       is_file(ROOT "/romfs.bin") && !game_romfs_broken();
+    if (files && gamelib_present(ROOT)) {
+        LOG("[setup] --prepare: already set up from these game files\n");
+        fprintf(out, "progress 1 Already set up\n");
+        fflush(out);
+        return 0;
+    }
+    if (files) LOG("[setup] --prepare: the game files are set up already, only the game code is built again\n");
+    setup_start(files ? NULL : game);  // (NULL: the game code only, from the files set up already)
     int last_st = -1, last_pct = -1, last_min = -2;
     float p = 0;
     while (setup_running()) {
@@ -459,7 +499,13 @@ int setup_prepare(const char *game, FILE *out) {
         SDL_Delay(200);
     }
     int st = setup_state();
-    if (st == SETUP_DONE) { fprintf(out, "progress 1 Ready to play\n"); fflush(out); return 0; }
+    if (st == SETUP_DONE) {
+        FILE *f = fopen(ROOT "/.prepared", "wb");
+        if (f) fputs(stamp, f), fclose(f);
+        fprintf(out, "progress 1 Ready to play\n");
+        fflush(out);
+        return 0;
+    }
     int k = st - SETUP_FAIL_NOT_FOUND;
     bool known = k >= 0 && k < (int)(sizeof fail / sizeof *fail);
     bool damaged = st == SETUP_FAIL_DAMAGED_BASE || st == SETUP_FAIL_DAMAGED_UPDATE;
