@@ -41,8 +41,7 @@
       "format": "ini",
       "file": [
         { "path": "{install}/larecomp.ini", "if": "{install}/PLARecomp.exe" },
-        { "path": "{data}/larecomp.ini", "if": "{install}/lasrecomp" },
-        { "path": "{local}/plarecomp/larecomp.ini" }
+        { "path": "{data}/larecomp.ini" }
       ]
     }
   ],
@@ -50,18 +49,15 @@
   "folders": {
     "data": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{data}", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp" }
+      { "path": "{data}" }
     ],
     "saves": [
       { "path": "{install}/save", "if": "{install}/PLARecomp.exe" },
-      { "path": "{data}/save", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp/save" }
+      { "path": "{data}/save" }
     ],
     "logs": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{data}", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp" }
+      { "path": "{data}" }
     ]
   },
   "exit_codes": {
