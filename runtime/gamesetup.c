@@ -500,8 +500,11 @@ int setup_prepare(const char *game, FILE *out) {
     }
     int st = setup_state();
     if (st == SETUP_DONE) {
-        FILE *f = fopen(ROOT "/.prepared", "wb");
-        if (f) fputs(stamp, f), fclose(f);
+        FILE *f = fopen(ROOT "/.prepared.tmp", "wb");  // (whole or not at all: written aside, then put in place)
+        bool written = f && fputs(stamp, f) >= 0;
+        if (f && fclose(f)) written = false;
+        remove(ROOT "/.prepared");  // (Windows: rename doesn't replace)
+        if (!written || rename(ROOT "/.prepared.tmp", ROOT "/.prepared")) remove(ROOT "/.prepared.tmp");
         fprintf(out, "progress 1 Ready to play\n");
         fflush(out);
         return 0;
