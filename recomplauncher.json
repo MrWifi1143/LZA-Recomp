@@ -59,13 +59,14 @@
       "id": "keys",
       "label": "prod.keys, dumped from your own Switch (Lockpick_RCM).",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "prepare": {
     "program": [
       "ZARecomp.exe",
-      "ZARecomp"
+      "ZARecomp",
+      "LZA-Recomp-ZA-linux-x86_64.AppImage"
     ],
     "args": [
       "--prepare",
@@ -74,13 +75,13 @@
       "--game={input:dlc}",
       "--keys={input:keys}"
     ],
-    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)",
-    "timeout": 10800
+    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)"
   },
   "start": {
     "program": [
       "ZARecomp.exe",
-      "ZARecomp"
+      "ZARecomp",
+      "LZA-Recomp-ZA-linux-x86_64.AppImage"
     ]
   },
   "config": [
@@ -93,18 +94,14 @@
           "if": "{install}/ZARecomp.exe"
         },
         {
-          "path": "{install}/larecomp.ini",
-          "if": "{install}/lasrecomp"
-        },
-        {
-          "path": "{local}/zarecomp/larecomp.ini"
+          "path": "{data}/larecomp.ini"
         }
       ]
     }
   ],
   "saves": [
     "{install}/save",
-    "{local}/zarecomp/save"
+    "{data}/save"
   ],
   "folders": {
     "data": [
@@ -113,11 +110,7 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp"
+        "path": "{data}"
       }
     ],
     "saves": [
@@ -126,11 +119,7 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}/save",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp/save"
+        "path": "{data}/save"
       }
     ],
     "logs": [
@@ -139,11 +128,7 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp"
+        "path": "{data}"
       }
     ]
   },
