@@ -59,7 +59,7 @@
       "id": "keys",
       "label": "prod.keys, dumped from your own Switch (Lockpick_RCM).",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "prepare": {
