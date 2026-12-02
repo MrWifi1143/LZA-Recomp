@@ -69,7 +69,9 @@ const char *game_version(const char *exefs);
 void setup_start(const char *folder);
 // The setup without a window, for a launcher's setup step (runtime/main.c --prepare --game <path> [--game <update>]
 // [--keys <prod.keys>]): `game` is the folder or the .nsp / .xci picked; lines "progress <0..1> <step>" go to out as it
-// runs. Returns the exit code: 0 ready to play, 20 + (SETUP_FAIL_* - SETUP_FAIL_NOT_FOUND) when it failed.
+// runs. Set up already: "progress 1 Already built" at once, or only the game code again when it's another version's
+// (the game files kept in extracted/; `game` not read). Returns the exit code: 0 ready to play, 20 + (SETUP_FAIL_* -
+// SETUP_FAIL_NOT_FOUND) when it failed.
 int setup_prepare(const char *game, FILE *out);
 int setup_state(void);         // SETUP_*
 float setup_progress(void);    // 0..1 while running

@@ -444,9 +444,18 @@ int setup_prepare(const char *game, FILE *out) {
                                        "Your update file is damaged or altered (what's in it doesn't match its own checksum): dump the 1.1.1 update again from your Switch",
                                        "Your game files are intact, but the base game and the update don't fit together (or are packed in a way the setup doesn't "
                                        "expect): please send lasrecomp.log in a bug report on Discord; a fresh dump of the base game may also help"};
-    if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
-    LOG("[setup] --prepare %s\n", game);
-    setup_start(game);
+    // (RecompLauncher runs this again after every new release: set up with this version's game code - nothing to do;
+    // set up, the code from another version - only the code again, from extracted/, as the start screen does)
+    if (setup_ready()) {
+        LOG("[setup] --prepare: already set up\n");
+        fprintf(out, "progress 1 Already built\n");
+        fflush(out);
+        return 0;
+    }
+    bool code_only = game_ok(ROOT "/exefs") && !game_pla_unsupported(ROOT "/exefs") && is_file(ROOT "/romfs.bin") && !game_romfs_broken();
+    if (!code_only && (!game || !*game)) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
+    LOG("[setup] --prepare %s\n", code_only ? "(game files set up: the game code only)" : game);
+    setup_start(code_only ? NULL : game);
     int last_st = -1, last_pct = -1, last_min = -2;
     float p = 0;
     while (setup_running()) {
