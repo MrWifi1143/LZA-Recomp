@@ -1460,7 +1460,9 @@ extern "C" void launcher_lg_run(const char *root) {
             ImGui::PopStyleColor();
         };
         // -- the server
-        ImGui::SeparatorText(T("Online server", "Servidor online"));
+        ImGui::SeparatorText(T("Online server (experimental)", "Servidor online (experimental)"));
+        note(T("Community servers - there is no official one. Off until you type a server's address and tick Online play.",
+               "Servidores da comunidade - não há um oficial. Desligado até você digitar o endereço de um servidor e marcar Jogo online."));
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(T("Address", "Endereço"));
         ImGui::SameLine();
