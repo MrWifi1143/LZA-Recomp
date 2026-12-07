@@ -1940,6 +1940,9 @@ static void time_run(Cpu *c) {
             if (off > 12) off = 24 - off;
             if (getenv("LARECOMP_TIME_DUMP")) LOG("[npc] time: the clock %.2f h, wanted %.2f h (tolerance %.2f)\n", was / 60.0, (double)want, (double)g_time_tol);
             if (g_time_tol > 0 && off <= g_time_tol) clock_keep = true;  // (near enough: left as it is)
+            // (world time: a clock at 0:00 exactly isn't running yet - an area still loading: setting it then aborted the
+            // game, 2026-12-06 p4p - so it's left alone; the next try comes 5 s later)
+            if (g_time_tol > 0 && was == 0.0) clock_keep = true;
             else {
                 c->x[0] = clock, c->x[1] = (uint32_t)h, c->x[2] = (uint32_t)m, c->x[3] = 0, c->x[4] = 1;
                 guest_call(c, CLOCK_SET);

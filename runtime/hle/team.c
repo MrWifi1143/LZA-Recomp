@@ -282,6 +282,13 @@ static void world_time_tick(void) {
     at = now;
     OnlineInfo oi;
     if (online_server_info(&oi, 0) != 1 || oi.mode != 1 || oi.tod >= 86400u) return;
+    // (only with the player in the field for 15 s: not while an area loads - setting Arceus' clock then aborted it)
+    static uint64_t in_field_since;
+    char map[32];
+    float me[3];
+    if (!missions_where(map, sizeof map, me)) { in_field_since = 0; return; }
+    if (!in_field_since) in_field_since = now;
+    if (now - in_field_since < 15000) return;
     static bool said;
     if (!said) said = true, LOG("[world] the time of day follows the server (%.2f h now)\n", oi.tod / 3600.0);
     game_time_sync((float)oi.tod / 3600.0f, 0.75f);
