@@ -1467,13 +1467,20 @@ void backend_present(NvnTexture *t) {
                     extern unsigned vk_gmem_imported_mb(void);
                     extern uint64_t g_vcache_bytes;
                     extern _Atomic uint64_t g_pagewatch_faults, g_pagewatch_protects;
+                    extern unsigned vk_gmem_bridges(void);
+                    extern uint64_t vk_gmem_bridge_uses(void);
+                    extern uint64_t g_gpuw_stale[5];  // (exec.c: GPU-written data drawn from a CPU copy / captures skipped)
                     static uint64_t faults0, protects0;
                     uint64_t faults = g_pagewatch_faults, protects = g_pagewatch_protects;
                     LOG("[mem] game %llu MB in RAM (%llu MB committed), PC %llu MB free of %llu; guest heap imported %u MB%s; "
-                        "vertex cache %llu MB (%llu write faults, %llu protects in 30 s)\n",
+                        "vertex cache %llu MB (%llu write faults, %llu protects in 30 s); GPU data read stale: %llu captures, %llu vertex, "
+                        "%llu index, %llu uniform, %llu indirect indices cut (%u heap bridges, used %llu times)\n",
                         (unsigned long long)rss, (unsigned long long)commit, (unsigned long long)avail, (unsigned long long)total,
                         vk_gmem_imported_mb(), gpu, (unsigned long long)(g_vcache_bytes >> 20),
-                        (unsigned long long)(faults - faults0), (unsigned long long)(protects - protects0));
+                        (unsigned long long)(faults - faults0), (unsigned long long)(protects - protects0),
+                        (unsigned long long)g_gpuw_stale[0], (unsigned long long)g_gpuw_stale[1], (unsigned long long)g_gpuw_stale[2],
+                        (unsigned long long)g_gpuw_stale[3], (unsigned long long)g_gpuw_stale[4], vk_gmem_bridges(),
+                        (unsigned long long)vk_gmem_bridge_uses());
                     faults0 = faults, protects0 = protects;
                 }
             }
