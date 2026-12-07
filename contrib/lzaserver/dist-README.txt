@@ -22,4 +22,4 @@ Console commands while it runs (type them in its window / AMP's console):
   help, players, adduser NAME [PASSWORD], resetpw NAME [PASSWORD], signups open|closed, mode link|world, stop
 
 Back up lzaserver-data (accounts, saves, the certificate key). Full guide, AMP / Docker / systemd:
-docs/server-guide.md in the recomp's source (https://github.com/MrWifi1143/LZA-Recomp).
+docs/server-guide.md (https://github.com/MrWifi1143/LZA-Server).

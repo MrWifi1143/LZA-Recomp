@@ -52,11 +52,15 @@ token or the server's address.
 port (UDP + TCP), share the address; the two modes (`link` / `world`), accounts, teams; console commands; AMP, Docker,
 systemd; security and troubleshooting.
 
-In short: start `lzaserver` (one file per OS: `sh contrib/lzaserver/build-dist.sh` makes them, or `make lzaserver`
-here). Its first start writes `lzaserver.ini` (every setting, explained) and its TLS certificate, and prints the
+In short: start `lzaserver` (one file per OS from https://github.com/MrWifi1143/LZA-Server/releases; or build it:
+`sh contrib/lzaserver/build.sh`, `make lzaserver`, release archives `sh contrib/lzaserver/build-dist.sh`). Its first start writes `lzaserver.ini` (every setting, explained) and its TLS certificate, and prints the
 address and port to forward. Flags with the same names override the ini (`--mode world --port 39300`).
 
-Files here: `Dockerfile`, `lzaserver.service` (systemd), `amp/` (CubeCoders AMP Generic-module template),
+The server has its own repository for its releases (MrWifi1143/LZA-Server): it is developed here and laid out there
+by `sh contrib/lzaserver/split-repo.sh <its checkout>` (sources at its top with `acct_proto.h` from runtime/, the
+vendored `third_party/`, the guide in `docs/`); the build scripts and the fuzzers work in both layouts.
+
+Files here: `build.sh`, `split-repo.sh`, `Dockerfile` (in the server's own repository), `lzaserver.service` (systemd), `amp/` (CubeCoders AMP Generic-module template),
 `build-dist.sh` (static Linux x86-64 / ARM64 and Windows builds with zig), `fuzz/` (libFuzzer harnesses for the UDP
 packets and the accounts requests: `sh contrib/lzaserver/fuzz/run.sh [seconds] [jobs]`).
 
