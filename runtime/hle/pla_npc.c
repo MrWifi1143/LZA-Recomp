@@ -1938,6 +1938,7 @@ static void time_run(Cpu *c) {
             g_time_was = was;
             double off = fabs(was / 60.0 - want);
             if (off > 12) off = 24 - off;
+            if (getenv("LARECOMP_TIME_DUMP")) LOG("[npc] time: the clock %.2f h, wanted %.2f h (tolerance %.2f)\n", was / 60.0, (double)want, (double)g_time_tol);
             if (g_time_tol > 0 && off <= g_time_tol) clock_keep = true;  // (near enough: left as it is)
             else {
                 c->x[0] = clock, c->x[1] = (uint32_t)h, c->x[2] = (uint32_t)m, c->x[3] = 0, c->x[4] = 1;
