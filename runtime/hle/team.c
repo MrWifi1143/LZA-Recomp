@@ -329,7 +329,14 @@ static void test_hooks(int n, const TeamView *tv) {
         }
     }
     const char *set = getenv("LARECOMP_TEAM_SET");
-    if (set && !set_done) {
+    static uint64_t field_since;  // (the save's own values come with its load: only set once in the field 10 s)
+    {
+        char mp[32];
+        float me[3];
+        if (!missions_where(mp, sizeof mp, me)) field_since = 0;
+        else if (!field_since) field_since = now;
+    }
+    if (set && !set_done && field_since && now - field_since > 10000) {
         char b[256], id[40];
         int st;
         snprintf(b, sizeof b, "%s", set);
@@ -344,7 +351,7 @@ static void test_hooks(int n, const TeamView *tv) {
         }
         if (all) set_done = 1, LOG("[team] test: missions put at %s\n", set);
     }
-    if (n >= 2 && !team_since) team_since = now;
+    if (n >= 2 && !team_since && (!set || set_done)) team_since = now;
     if (n < 2) team_since = 0;
     const char *step = getenv("LARECOMP_TEAM_STEP");
     if (step && !step_done && team_since) {
