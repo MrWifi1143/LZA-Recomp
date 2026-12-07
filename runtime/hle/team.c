@@ -184,11 +184,9 @@ static void tick(void) {
             bool changed = strcmp(s.id, g_share.id) || s.stage != g_share.stage;
             g_share = s;
             pthread_mutex_unlock(&g_lock);
-            if (changed) {
-                int mine = missions_stage(s.id);
-                g_own = mine == s.stage ? 1 : 0;
-                LOG("[team] the leader's mission: %s stage %d (ours: %d)\n", s.id, s.stage, mine);
-            }
+            int mine = missions_stage(s.id);
+            g_own = mine == s.stage ? 1 : 0;  // (ours may move too: every time)
+            if (changed) LOG("[team] the leader's mission: %s stage %d (ours: %d)\n", s.id, s.stage, mine);
         } else if (m[0] == 'A' && len >= 6 && m[1] == 1) {
             int s0 = m[2], s1 = m[3];
             char id[40];
