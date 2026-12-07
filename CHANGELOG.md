@@ -5,11 +5,85 @@ branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
 ## Unreleased (branch `LegendsZA`)
 
+- Modding with Legends Studio (released alongside, 0.50.0-alpha): the Lua mod API (mods' scripts: people, Pokémon,
+  items, time, talk prompts, speech bubbles, overlay drawing and menus, keys and mouse, sounds, storage that follows the
+  game save, the game's interface layouts) and the quest library (Z-A side missions with the game's own list, banners and stamps). Several mods changing the same game
+  tables, message files, packs or clothing files are merged instead of the last one winning.
+- Saves: a save made inside a mod's map (Legends Studio's Room Builder) loads somewhere safe when that mod is
+  gone - outside the door that led in, else the last place in the game's own maps (a mod's room inside another
+  mod's room: the doors followed out).
+- Lua: networking and chat for scripts on online servers (net.send / net.receive, chat.say, players.*).
+- Plugins can draw into the 3D scene before the interface (larecomp_plugin_scene_draw with the scene's depth; plugin ABI
+  9) - for the experimental LegendsVR plugin.
+- Mouse in the game's menus: clicking a menu's tabs switches to that tab (pages with no buttons kept the mouse as
+  ZL / ZR: one switch, then stuck), and the tab keys' prompt shows the keys that work there (1 / 3). Reported on
+  Discord.
+- Ladders above 60 fps: at the top the player fell back down instead of stepping onto the roof (at 120 fps). A climb
+  now runs at 60 fps until 3 s after it (as scripted scenes do). Reported on Discord.
+- Linux: "Leave the game" > Title screen / Launcher starts again in the tar release (it ran the bundled loader as the
+  game). The AppImage keeps a ZARecomp entry, so RecompLauncher can set it up ("Its setup program is
+  missing"). Select game folder works without a desktop portal's file chooser (niri and other tiling setups): zenity /
+  kdialog are used, or the folder's path can be typed in. Reported on Discord.
+
+## 2026-12-19: LegendsZA-v1.4.0
+
+Previous release: LegendsZA-v1.3.1. Game version: Pokemon Legends: Z-A 2.0.2. Same game code as 1.2.0, so nothing is
+rebuilt on start.
+
+- Online play on community servers (experimental, off until a server's address is typed in Options > Online and
+  Online play ticked; offline and nearby play unchanged). There is no official server: lzaserver, the server anyone
+  can run, has its own repository and releases (MrWifi1143/LZA-Server; contrib/lzaserver here, laid out there by
+  contrib/lzaserver/split-repo.sh); hosting guide: docs/server-guide.md (download, the one port to forward, link /
+  world mode, accounts, teams, console commands, AMP template, Docker, systemd).
+  - Link Trades and Private Battles by Link Code / passcode through the server; accounts on the server (TLS) with save
+    sync (newer wins, the other kept in save/sync-backups).
+  - The server's owner picks its kind: link (trades / battles by code) or world (everyone on it sees everyone in the
+    field; the time of day is the server's). The game follows it; the Online tab shows the server's name, kind,
+    players and whether it needs an account.
+  - Teams of up to 4 (Esc / Back+Start > Team...): Link Codes and a teammate's battle room filled in; the leader's
+    mission shared (a SHARING box with its objective in the player's own game's words, a marker near it); helpers get
+    its rewards; a teammate's own side mission moves on with it only at the same step of an action (catch / defeat /
+    collect / reach - tools/missions/missions_*.tsv, made from the game's data); story progress never copied.
+- 16:10 screens: Aspect Ratio "Fill Window" (next start) now fills a window or screen taller than 16:9 too (16:10:
+  Steam Deck, many laptops, 1920x1200 / 2560x1600 monitors) instead of black bars at the top and bottom. The camera
+  keeps its width and sees more above and below (Vert+); the interface stays in the 16:9 band across the middle.
+  (The Arceus fix, ported.)
+- Battles with a PlayStation layout: with confirm and cancel swapped in the controller bindings (Cross confirms), the
+  move palette swapped too - the bottom button used the move shown on the right. Now, locked on with the moves up,
+  each face button uses the move drawn next to it; everywhere else the bindings stand. LARECOMP_ZA_MOVES_BY_POSITION=0
+  turns it off. Reported on Discord.
+- Vibration Strength: how strongly a controller vibrates - a Settings row in the game (Gameplay, under Stick Dead
+  Zone, 0-10) and a slider on the launcher's Controls > Controller page (with a Test button); larecomp.ini
+  rumble_strength. Suggested on Discord.
+- Chinese / Korean text: each system font type gets a font of its language (the console's from fonts/ when it's
+  there, else a system font: Microsoft YaHei / JhengHei / Malgun Gothic on Windows, Droid Sans Fallback / WenQuanYi
+  Zen Hei on Linux), not the Japanese one for all (Arceus showed "?" for many Chinese characters).
 - Game files from a **.nup** ([NUP](https://github.com/a55uka/nup): an open single-file container for an unencrypted
   dump - base game, updates and the DLC as plain files): pick the folder with it in Game Files (or `--prepare --game
   <file.nup>`). No prod.keys needed. It is set up into the same files as from the .nsp / .xci (the 2.0.2 update laid
   over the base game, every file checked against its SHA-256 on the way); another version is refused as with the
   .nsp. Split .nup files (base game, update, DLC in separate files) work in one folder.
+- Experimental: "RTX 50 crash fix" under Options > Display > Experimental settings, shown only on RTX 50 (Blackwell)
+  cards, off by default: the game's shaders are written without `break`, as for AMD's drivers. An RTX 5060 Laptop
+  lost the device in one Lumiose material after the train station every time; with this it played through. It costs
+  some fps on NVIDIA, so it is opt-in. The GPU crash message on such a card points at it.
+- GPU crash diagnostics: a shader that was alone on the GPU at two exact crashes is skipped even when it draws up to
+  10% of the frame (it was kept above 2%, and the game crashed every time), and stays skipped; a bad shader used by
+  several programs is skipped in all of them at once.
+- Stretched / spiky models the longer the game ran, on integrated GPUs and other PCs where the game's memory is shared
+  with the GPU in 64 MB parts (the "chunk table": integrated GPUs, small shared-memory heaps): animated model data the
+  GPU writes (transform feedback) that ran across two such parts was skipped ("[xfb] capture skipped ... outside the
+  imported heap") and the old data was drawn. Such a range now gets a "bridge" (one more import of the memory around
+  that boundary) and is used in place; a capture into a part not shared yet is shared first (it was skipped too). The [mem] line counts GPU-written data still read stale and the bridges.
+  Reported on Discord (AMD Vega 8).
+- With "Skip the launcher" on, a newer release is mentioned once in the game (15 s in, for 12 s): the launcher's
+  update line never showed then. The update itself: Esc -> Launcher.
+- lasrecomp.log keeps the last run: a new start begins with the end of the previous run's log (all of it stays in
+  lasrecomp-prev.log), and a second copy no longer empties the log of one still running. Windows: printf / Lua print
+  reach the log too.
+- CPU: thread wake-ups are posted after the kernel lock is let go (about 2% less CPU a frame on a Steam Frame in
+  Lumiose; about the same on a desktop PC); Linux: 1 ns timer slack and a shorter final spin in the frame pacing (less
+  CPU spent waiting); Linux threads are named after the game's (per-thread CPU in top / perf).
 
 ## 2026-11-21: LegendsZA-v1.3.1
 
