@@ -1,0 +1,4 @@
+build/
+lzaserver-data/
+*.ini
+.git/

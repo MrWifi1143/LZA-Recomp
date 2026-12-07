@@ -26,13 +26,14 @@ servers don't imitate them.
 
 ## 1. Download and run
 
-Download the archive for your server's operating system from the recomp's release page:
+Download the archive for your server's operating system from the server's release page,
+**https://github.com/MrWifi1143/LZA-Server/releases** (`<ver>` = the server's version, e.g. 2.0):
 
 | OS | File | Run |
 |---|---|---|
-| Linux (x86-64) | `lzaserver-linux-x86_64.tar.gz` | `./lzaserver` |
-| Linux (ARM64: Raspberry Pi 4/5, ARM VPS) | `lzaserver-linux-arm64.tar.gz` | `./lzaserver` |
-| Windows | `lzaserver-windows-x86_64.zip` | `lzaserver.exe` |
+| Linux (x86-64) | `lzaserver-<ver>-linux-x86_64.tar.gz` | `./lzaserver` |
+| Linux (ARM64: Raspberry Pi 4/5, ARM VPS) | `lzaserver-<ver>-linux-arm64.tar.gz` | `./lzaserver` |
+| Windows | `lzaserver-<ver>-windows-x86_64.zip` | `lzaserver.exe` |
 
 Each one is a single file with nothing to install. Put it in a folder of its own and start it. On Windows you can
 double-click it, but a terminal is better because the window stays open if something goes wrong.
@@ -152,7 +153,9 @@ every minute, and how much traffic it passed on. It doesn't log passwords, token
 The repository has an AMP Generic-module template in `contrib/lzaserver/amp/` (`lzaserver.kvp`,
 `lzaserverconfig.json`, `lzaservermetaconfig.json`, `lzaserverports.json`, `lzaserverupdates.json`). It gives you:
 
-- download and update from the recomp's GitHub releases (Windows, Linux x86-64 and ARM64);
+- download and update from the server's GitHub releases (MrWifi1143/LZA-Server: the newest release's
+  `lzaserver-*-windows-x86_64.zip` / `-linux-x86_64.tar.gz` / `-linux-arm64.tar.gz`). AMP downloads without a login,
+  so this only works while that repository's releases are public;
 - every setting in AMP's panel, written into `lzaserver.ini`;
 - the port managed by AMP (UDP + TCP);
 - start and stop (AMP sends `stop`);
@@ -171,7 +174,7 @@ shows (UDP + TCP) as in step 2.
 ### Docker
 
 ```sh
-docker build -f contrib/lzaserver/Dockerfile -t lzaserver .        # in the recomp's source folder
+docker build -t lzaserver .        # in the server's source (MrWifi1143/LZA-Server)
 docker run -dit --name lzaserver --restart unless-stopped \
     -p 39200:39200/udp -p 39200:39200/tcp -v lzaserver-data:/data lzaserver
 ```
@@ -200,6 +203,17 @@ journalctl -u lzaserver -f
 
 Leave the window open. To start it with Windows, put a shortcut to `lzaserver.exe` in
 `shell:startup`, or make a scheduled task "At log on" with "Start in" set to its folder.
+
+### Building it yourself
+
+`sh build.sh` (any Linux / macOS with a C compiler) makes `build/lzaserver`; `ZIG=/path/to/zig sh build-dist.sh` makes
+the three release archives from one PC. The fuzzers: `sh fuzz/run.sh [seconds] [jobs]` (clang).
+
+The server is developed inside the recomps' repository (`contrib/lzaserver/`, sharing `runtime/acct_proto.h` and the
+vendored Mbed TLS / Monocypher with the game) and copied out to its own repository for releases:
+`sh contrib/lzaserver/split-repo.sh <checkout of LZA-Server>` lays it out there (sources at the top, `acct_proto.h`
+beside them, `third_party/`, `amp/`, `fuzz/`, this guide in `docs/`). `build.sh`, `build-dist.sh`, `fuzz/run.sh`
+work in both layouts; the Dockerfile builds in the server's own repository.
 
 ## 7. Security and privacy
 
