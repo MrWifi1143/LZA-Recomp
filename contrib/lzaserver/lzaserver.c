@@ -847,6 +847,11 @@ static void on_packet(const uint8_t *buf, int n, const Addr *pfrom, uint64_t now
     uint8_t *out = g_out;
     Addr from = *pfrom;
     if (n >= QUERY_LEN && buf[0] == 'Q' && buf[1] == VERSION) {  // (the launcher: what is this server?)
+        // (never bigger than the question; and at most 100 answers a second in all: no use as a reflector)
+        static uint64_t q_window;
+        static int q_count;
+        if (now - q_window >= 1000) q_window = now, q_count = 0;
+        if (++q_count > 100) return;
         uint8_t ib[QUERY_LEN];
         send_raw(&from, ib, info_packet(ib));
     } else if (n >= 9) {

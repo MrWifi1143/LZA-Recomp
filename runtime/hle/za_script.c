@@ -41,7 +41,7 @@ void *hle_alloc(uint64_t size);
 #define TIME_MGR_OF 0x7000404348ull
 #define TIME_HANDLE_FREE 0x700090dd70ull
 #define CLOCK_SET 0x7000313e60ull
-#define CLOCK_NOW 0x58  // (the clock's seconds of the day - measured 2026-12-06, LARECOMP_TIME_DUMP)
+#define CLOCK_NOW 0x30  // (the clock's seconds of the day: 28800 at 8:00, the story's held 54000 at 15:00 - LARECOMP_TIME_DUMP 2026-12-06)
 
 #define NJOB 64
 #define CODE_MAX (256 * 1024)
@@ -227,6 +227,11 @@ static void time_run(Cpu *c) {  // (the game's thread, regs saved by the caller)
         float off = fabsf((float)g_time_was - g_time_hour);
         if (off > 12) off = 24 - off;
         if (g_time_was >= 0 && off <= g_time_tol) return;
+        // (Z-A shows a short black transition when its clock is set: at most once in 10 minutes after the first)
+        static uint64_t last_set;
+        uint64_t now_ns = plat_now_ns();
+        if (last_set && now_ns - last_set < 600000000000ull) return;
+        last_set = now_ns;
         LOG("[script] world time: the clock was %.2f h, the server's %.2f h\n", (double)g_time_was, (double)g_time_hour);
     }
     for (int o = 0x5c; o <= 0x70; o += 4) {  // (the story's holds on the clock let go - else it puts its own time back)
