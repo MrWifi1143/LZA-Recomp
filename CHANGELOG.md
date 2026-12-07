@@ -6,11 +6,85 @@ branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
 ## Unreleased (branch `LegendsA`)
 
+- Modding with Legends Studio (released alongside, 0.50.0-alpha): the Lua mod API (mods' scripts: people, Pokémon,
+  items, time, talk prompts, speech bubbles, overlay drawing and menus, keys and mouse, sounds, storage that follows the
+  game save, the game's interface layouts) and the quest library (Arceus requests with the game's own Request / COMPLETE banners and rewards). Several mods changing the same game
+  tables, message files, packs or clothing files are merged instead of the last one winning.
+- Lua: networking and chat for scripts on online servers (net.send / net.receive, chat.say, players.*).
+- Plugins can draw into the 3D scene before the interface (larecomp_plugin_scene_draw with the scene's depth; plugin ABI
+  9) - for the experimental LegendsVR plugin.
+- Mouse in the game's menus: clicking a menu's tabs switches to that tab (pages with no buttons kept the mouse as
+  ZL / ZR: one switch, then stuck), and the tab keys' prompt shows the keys that work there (1 / 3). Reported on
+  Discord.
+- Linux: "Leave the game" > Title screen / Launcher starts again in the tar release (it ran the bundled loader as the
+  game). The AppImage keeps a PLARecomp entry, so RecompLauncher can set it up ("Its setup program is
+  missing"). Select game folder works without a desktop portal's file chooser (niri and other tiling setups): zenity /
+  kdialog are used, or the folder's path can be typed in. Reported on Discord.
+
+## 2026-12-19: LegendsA-v1.5.0
+
+Previous release: LegendsA-v1.4.0. Game version: Pokemon Legends: Arceus 1.1.1. Same game code as 1.3.0, so nothing
+is rebuilt on start.
+
+- Online play on community servers (experimental, off until a server's address is typed in Options > Online and
+  Online play ticked; offline and nearby play unchanged). There is no official server: lzaserver, the server anyone
+  can run, has its own repository and releases (MrWifi1143/LZA-Server; contrib/lzaserver here, laid out there by
+  contrib/lzaserver/split-repo.sh); hosting guide: docs/server-guide.md (download, the one port to forward, link /
+  world mode, accounts, teams, console commands, AMP template, Docker, systemd).
+  - Link Trades by Link Code through the server (Simona, Galaxy Hall); accounts on the server (TLS) with save sync
+    (newer wins, the other kept in save/sync-backups).
+  - The server's owner picks its kind: link (trades / battles by code) or world (everyone on it sees everyone in the
+    field; the time of day is the server's). The game follows it; the Online tab shows the server's name, kind,
+    players and whether it needs an account.
+  - Walk-up trades on a world server: stand in front of another player's character and press A (the corner says "A:
+    trade with <name>"); when they do the same by yours, both games open the trading post's own Link Trade with a
+    shared Link Code and meet in the trade box - trading, saving and trade evolutions are the game's own. Only once
+    Simona's trading post is open in your story, as her trades.
+  - Teams of up to 4 (Esc / Back+Start > Team...): the team's Link Code filled in; the leader's
+    mission shared (a SHARING box with its objective in the player's own game's words, a marker near it); helpers get
+    its rewards; a teammate's own side mission moves on with it only at the same step of an action (catch / defeat /
+    collect / reach - tools/missions/missions_*.tsv, made from the game's data); story progress never copied.
+- 16:10 screens: Aspect ratio "Fill the window" now fills a window or screen taller than 16:9 too (16:10: Steam Deck,
+  many laptops, 1920x1200 / 2560x1600 monitors) instead of black bars at the top and bottom. The camera keeps its width
+  and sees more above and below (Vert+); the interface stays in the 16:9 band across the middle. Reported on Discord.
+- Chinese / Korean text: the game was given the Japanese font for every language, so Simplified Chinese (and
+  Traditional Chinese / Korean) showed "?" for many characters. Each language now gets a font of its own: the
+  console's from fonts/ when it's there, else a system font (Windows: Microsoft YaHei / JhengHei / Malgun Gothic;
+  Linux: Droid Sans Fallback / WenQuanYi Zen Hei). Reported on Discord.
+- Vibration Strength: how strongly a controller vibrates - a Settings row in the game (under Stick Dead Zone, 0-10)
+  and a slider on the launcher's Controls > Controller page (with a Test button); larecomp.ini rumble_strength.
+  Suggested on Discord.
+- The Game Freak logo at start is skipped (Options > Game, on by default; larecomp.ini skip_logo): the title shows
+  about 2 s sooner. Suggested on Discord.
 - Game files from a **.nup** ([NUP](https://github.com/a55uka/nup): an open single-file container for an unencrypted
   dump - base game, updates as plain files): pick the folder with it in Game Files (or `--prepare --game
   <file.nup>`). No prod.keys needed. It is set up into the same files as from the .nsp / .xci (the 1.1.1 update laid
   over the base game, every file checked against its SHA-256 on the way); another version is refused as with the
   .nsp. Split .nup files (base game, update, DLC in separate files) work in one folder.
+- Experimental: "RTX 50 crash fix" under Options > Display > Experimental settings, shown only on RTX 50 (Blackwell)
+  cards, off by default: the game's shaders are written without `break`, as for AMD's drivers. For the "device lost"
+  crash some RTX 50 cards hit at the same spot every time; it costs some fps on NVIDIA, so it is opt-in. The GPU
+  crash message on such a card points at it.
+- GPU crash diagnostics: a shader that was alone on the GPU at two exact crashes is skipped even when it draws up to
+  10% of the frame (it was kept above 2%, and the game crashed every time), and stays skipped; a bad shader used by
+  several programs is skipped in all of them at once.
+- With "Skip the launcher" on, a newer release is mentioned once in the game (15 s in, for 12 s): the launcher's
+  update line never showed then. The update itself: Esc -> Launcher.
+- lasrecomp.log keeps the last run: a new start begins with the end of the previous run's log (all of it stays in
+  lasrecomp-prev.log), and a second copy no longer empties the log of one still running. Before, starting again
+  before sending the log left only the launcher's lines. Windows: printf / Lua print reach the log too.
+- Setup: when the game code fails to compile, the compiler's first error lines are in lasrecomp.log.
+- Integrated GPUs (and other PCs where the game's memory is shared with the GPU in 64 MB parts, the "chunk table"):
+  model data the GPU writes (transform feedback) that ran across two such parts was skipped ("[xfb] capture skipped
+  ... outside the imported heap") and old data was drawn - on Z-A that stretched models into spikes and sheets over
+  time. Such a range now gets a "bridge" (one more import of the memory around that boundary) and is used in place;
+  a capture into a part not shared yet is shared first (it was skipped too).
+  The [mem] line counts GPU-written data still read stale and the bridges. (The Z-A fix, ported.)
+- The area-loader race guard (a crash at story transitions) checks the owner list too, as the game's lock does.
+- CPU: thread wake-ups are posted after the kernel lock is let go (about 4% less CPU a frame on a Steam Frame in
+  Snowpoint Temple; about the same on a desktop PC); Linux: 1 ns timer slack and a shorter final spin in the frame pacing (less CPU spent waiting);
+  Linux threads are named after the game's (per-thread CPU in top / perf).
+- lasrecomp.log: the [mem] line also gives the VRAM vertex cache's size and its write faults.
 
 ## 2026-11-21: LegendsA-v1.4.0
 
