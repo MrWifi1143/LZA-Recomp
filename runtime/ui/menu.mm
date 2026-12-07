@@ -498,13 +498,13 @@ static void team_draw(ImGuiIO &io, float scale) {
     ImGui::End();
 }
 
-// The leader's shared mission (hle/team.c team_hud): a line at the top left - "SHARING", whose mission and its
+// The leader's shared mission (hle/team.c team_hud): a box at the top middle - "SHARING", whose mission and its
 // objective, and how it stands for us
 static void share_hud_draw(ImGuiIO &io, float scale) {
     char title[160], text[220], own[120];
     if (!team_hud(title, sizeof title, text, sizeof text, own, sizeof own)) return;
-    ImGui::SetNextWindowPos(ImVec2(16 * scale, 16 * scale), 0, ImVec2(0, 0));
-    ImGui::SetNextWindowBgAlpha(0.55f);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, 12 * scale), 0, ImVec2(0.5f, 0));  // (top middle: both games'
+    ImGui::SetNextWindowBgAlpha(0.55f);                                                         //  maps are in the corners)
     ImGui::Begin("##share", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
     ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1), "SHARING");
@@ -513,7 +513,6 @@ static void share_hud_draw(ImGuiIO &io, float scale) {
     ImGui::TextUnformatted(text);
     ImGui::TextDisabled("%s", own);
     ImGui::End();
-    (void)io;
 }
 
 // "Leave the game?" (Esc, F1, Minus+Plus): back to the game's title screen or to the launcher (the program starts
