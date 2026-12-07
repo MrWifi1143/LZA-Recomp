@@ -18,6 +18,7 @@
 // packet without it: not known) - 33 B on a 50 ms beat while we have a body. 'O' '1' u8 body, u16 slots, an u64 dress-up item hash per
 // slot worn (the save's 12 slots; hle/pla_npc.c) - our outfit, on change and every 3 s; kept per player for their person. LARECOMP_GHOST_SELF=<m>: a single-copy test - the
 // "other player" is ourselves, <m> metres ahead (LARECOMP_GHOST_GENDER=0|1 its look; nothing sent or heard).
+#include "../online.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -928,11 +929,19 @@ static void world_hooks(void);
 __attribute__((constructor)) static void pla_world_init(void) {
     if (pla_world_enabled()) world_hooks();
 }
-// The launcher's Online tab: "Show other players walking around" (larecomp.ini world_players = 1) - read once the
-// settings are (runtime/main.c boot, before the game runs; LARECOMP_WORLD=1 turned it on already at load)
+// On a WORLD server (its owner picks, the game follows: runtime/online.c; 2026-12-06 - was the player's setting
+// world_players) - decided at boot (runtime/main.c, before the game runs): the server's answer, waited for up to 2.5 s,
+// else the mode it had last time (LARECOMP_WORLD=1 turned it on already at load). A server's mode changed while the game
+// runs shows at its next start.
 void pla_world_settings(void) {
-    if (pla_world_enabled() || !g_settings.world_players || getenv("LARECOMP_HIDE_PLAYER")) return;
-    LOG("[world] shared world on (Online tab)\n");
+    if (pla_world_enabled() || getenv("LARECOMP_HIDE_PLAYER")) return;
+    OnlineInfo oi;
+    int have = online_server_info(&oi, 2500);
+    if (!have || oi.mode != 1) {
+        if (have) LOG("[world] a link server: no shared world\n");
+        return;
+    }
+    LOG("[world] shared world on (a world server%s)\n", have == 2 ? " - as last time: it hasn't answered yet" : "");
     g_on = 1;
     world_hooks();
     extern void pla_npc_start(void), warp_world_start(void);

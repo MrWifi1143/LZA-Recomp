@@ -388,6 +388,87 @@ static sock_t tcp_connect(const char *host, int port, char *err, size_t en) {
     return s;
 }
 
+// ---- What the server is (the launcher's Online tab, 2026-12-06): lzaserver answers a 'Q' (64 bytes, so the answer is
+// never bigger) with 'I' - its owner's mode (link / world), accounts, sign-ups, teams, players and name. Asked on a
+// thread of its own, again every 15 s while the tab shows it. No answer: an older server (no 'Q') or not reachable.
+static pthread_mutex_t g_probe_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_probe_srv[256];
+static int g_probe_state;  // (0 none asked, 1 asking, 2 answered, 3 no answer)
+static AcctServerInfo g_probe;
+static uint64_t g_probe_at;
+static uint64_t mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+static void *probe_thread(void *arg) {
+    char *srv = arg, host[256], key[300];
+    int port = 0, state = 3;
+    AcctServerInfo info;
+    memset(&info, 0, sizeof info);
+    if (parse_server(srv, host, sizeof host, &port, key, sizeof key)) {
+        struct addrinfo hints = {0}, *res = NULL;
+        hints.ai_family = AF_UNSPEC, hints.ai_socktype = SOCK_DGRAM;
+        char ps[16];
+        snprintf(ps, sizeof ps, "%d", port);
+        if (!getaddrinfo(host, ps, &hints, &res) && res) {
+            for (struct addrinfo *a = res; a && state != 2; a = a->ai_next) {
+                sock_t s = socket(a->ai_family, SOCK_DGRAM, 0);
+                if (s == NO_SOCK) continue;
+#ifdef _WIN32
+                DWORD tv = 700;
+#else
+                struct timeval tv = {0, 700000};
+#endif
+                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+                uint8_t q[64] = {'Q', 1}, b[128];
+                for (int tries = 0; tries < 3 && state != 2; tries++) {
+                    sendto(s, (const char *)q, sizeof q, 0, a->ai_addr, (int)a->ai_addrlen);
+                    for (;;) {
+                        int n = (int)recvfrom(s, (char *)b, sizeof b, 0, NULL, NULL);
+                        if (n <= 0) break;
+                        if (n >= 14 && b[0] == 'I' && b[1] == 1 && b[2] <= 1) {
+                            size_t nl = b[13] < sizeof info.name - 1 && 14 + (size_t)b[13] <= (size_t)n ? b[13] : 0;
+                            info.mode = b[2], info.flags = b[3];
+                            memcpy(&info.players, b + 5, 2), memcpy(&info.max_players, b + 7, 2);
+                            memcpy(info.name, b + 14, nl), info.name[nl] = 0;
+                            for (size_t i = 0; i < nl; i++)
+                                if ((unsigned char)info.name[i] < 0x20) info.name[i] = ' ';
+                            state = 2;
+                            break;
+                        }
+                    }
+                }
+                closesock(s);
+            }
+            freeaddrinfo(res);
+        }
+    }
+    pthread_mutex_lock(&g_probe_lock);
+    if (!strcmp(g_probe_srv, srv)) g_probe_state = state, g_probe = info, g_probe_at = mono_ms();
+    pthread_mutex_unlock(&g_probe_lock);
+    free(srv);
+    return NULL;
+}
+int acct_server_probe(const char *server, AcctServerInfo *out) {
+    if (!server || !server[0]) return 0;
+    pthread_mutex_lock(&g_probe_lock);
+    bool again = strcmp(g_probe_srv, server) || (g_probe_state >= 2 && mono_ms() - g_probe_at > 15000) || !g_probe_state;
+    if (again && g_probe_state != 1) {
+        if (strcmp(g_probe_srv, server)) memset(&g_probe, 0, sizeof g_probe), g_probe_state = 0;
+        snprintf(g_probe_srv, sizeof g_probe_srv, "%s", server);
+        char *arg = strdup(server);
+        pthread_t th;
+        if (arg && !pthread_create(&th, NULL, probe_thread, arg)) pthread_detach(th), g_probe_state = g_probe_state == 2 ? 2 : 1;
+        else free(arg);
+        if (g_probe_state == 2) g_probe_at = mono_ms();  // (shown as it was meanwhile; asked again)
+    }
+    int st = !strcmp(g_probe_srv, server) ? g_probe_state : 1;
+    if (out) *out = g_probe;
+    pthread_mutex_unlock(&g_probe_lock);
+    return st;
+}
+
 static void pin_of(const mbedtls_x509_crt *c, char *out) {
     unsigned char der[4096];
     uint8_t h[32] = {0};

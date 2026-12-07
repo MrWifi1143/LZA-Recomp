@@ -338,6 +338,8 @@ int main(int argc, char **argv) {
     {
         extern void plugins_load(void);
         plugins_load();  // (runtime/plugin.h: before the Vulkan backend, whose instance / device they may extend)
+        extern void team_start(void);
+        team_start();  // (teams on an online server: hle/team.c - nothing without the relay plugin's server)
     }
     { extern void discord_start(void); discord_start(); }  // (runtime/discord.c: Discord Rich Presence, if Discord runs)
     // (Legends: Arceus files of another version - set up by an older release, say - don't boot: the runtime's hooks would

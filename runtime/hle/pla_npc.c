@@ -1880,11 +1880,23 @@ static void items_run(Cpu *c) {
 #define REF_WEAK_DROP 0x7002943934ull
 #define REF_DROP 0x7002943a5cull
 static volatile float g_time_want = -1;
+static volatile float g_time_tol;  // (world time, hle/team.c: set only when the clock is off by more than this, hours)
+static volatile double g_time_was = -1;  // (the clock as last read: minutes of the day)
 int pla_time_set(float hour) {
     if (!(hour >= 0 && hour < 24.0f)) return 0;
+    g_time_tol = 0;
     g_time_want = hour;
     return 1;
 }
+// A world server's time of day (runtime/hle/team.c world_time_tick): the clock read, and set only when it is more than
+// tol hours off (the games' days run at the same pace as the server's, so that's rare: after a menu, a load, a rest)
+int game_time_sync(float hour, float tol) {
+    if (!(hour >= 0 && hour < 24.0f) || g_time_want >= 0) return 0;
+    g_time_tol = tol;
+    g_time_want = hour;
+    return 1;
+}
+double game_time_now(void) { return g_time_was >= 0 ? g_time_was / 60.0 : -1; }
 static uint64_t tcall(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x8) {  // (x0 in, x8 the result's slot: x0 out)
     c->x[0] = x0, c->x[8] = x8;
     guest_call(c, fn);
@@ -1909,6 +1921,7 @@ static void time_run(Cpu *c) {
     __uint128_t sv[32];
     memcpy(sx, c->x, sizeof sx), memcpy(sv, c->v, sizeof sv);
     double was = 0;
+    bool clock_keep = false;
     uint64_t a, b = 0, clock = 0;
     memset(slot, 0, 0x40);
     tcall(c, CLOCK_ROOT, 0, s0);
@@ -1922,14 +1935,20 @@ static void time_run(Cpu *c) {
         if (clock) {
             c->x[0] = clock, guest_call(c, CLOCK_GET);
             memcpy(&was, &c->v[0], 8);
-            c->x[0] = clock, c->x[1] = (uint32_t)h, c->x[2] = (uint32_t)m, c->x[3] = 0, c->x[4] = 1;
-            guest_call(c, CLOCK_SET);
+            g_time_was = was;
+            double off = fabs(was / 60.0 - want);
+            if (off > 12) off = 24 - off;
+            if (g_time_tol > 0 && off <= g_time_tol) clock_keep = true;  // (near enough: left as it is)
+            else {
+                c->x[0] = clock, c->x[1] = (uint32_t)h, c->x[2] = (uint32_t)m, c->x[3] = 0, c->x[4] = 1;
+                guest_call(c, CLOCK_SET);
+            }
             tdrop(c, clock);
         }
         tdrop(c, b);
     }
     int sky = 0;
-    if (clock) {  // (the sky told: as the handler does)
+    if (clock && !clock_keep) {  // (the sky told: as the handler does)
         memset(slot, 0, 0x40);
         tcall(c, SKY_ROOT, 0, s0);
         uint64_t w = slot[0], e = 0, want_t = *(const uint64_t *)(uintptr_t)SKY_TYPE_GOT;
@@ -1960,6 +1979,7 @@ static void time_run(Cpu *c) {
         }
     }
     memcpy(c->x, sx, sizeof sx), memcpy(c->v, sv, sizeof sv), c->nzcv = snzcv;
+    if (clock_keep) return;
     if (!clock) LOG("[npc] time %.2f: the game's clock isn't there (no level yet?)\n", want);
     else LOG("[npc] time set to %02d:%02d (was %02d:%02d; the sky %s)\n", h, m, (int)(was / 60), (int)was % 60, sky == 3 ? "told" : "not found");
 }
