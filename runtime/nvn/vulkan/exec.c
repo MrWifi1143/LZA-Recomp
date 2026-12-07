@@ -4317,6 +4317,8 @@ static bool gmem_bridge_make(unsigned k) {
 // (more than one boundary, too far from it, the chunks not imported, refused)
 static bool gmem_bridge_for(uint64_t addr, uint64_t size) {
     if (!gmem_table_backed() || addr < HEAP_BASE || !size) return false;
+    extern void gpuheap_touch(uint64_t addr, uint64_t n);
+    gpuheap_touch(addr, size);  // (both chunks backed: the GPU writes there)
     gmem_info();  // (chunks backed since: imported first)
     if (!gmem_chunk_size) return false;
     uint64_t o = addr - HEAP_BASE, k = o / gmem_chunk_size, ke = (o + size - 1) / gmem_chunk_size, b = (k + 1) * gmem_chunk_size;
@@ -5990,8 +5992,18 @@ static void draw_(CmdRec *r, bool indexed) {
             uint64_t a = st.xfb_addr[b], n = st.xfb_size[b];
             if (gmem_table_backed()) {  // (the chunk table: within one imported chunk)
                 if (gmem_bridge_test()) gmem_bridge_for(a, n);
-                if ((a & 3) || (!gmem_table_range(a, n, &bufs[nb], &offs[nb]) &&  // (across a chunk boundary: its bridge)
-                                !(gmem_bridge_for(a, n) && gmem_table_range(a, n, &bufs[nb], &offs[nb])))) { xfb_on = false; break; }
+                bool in = !(a & 3) && gmem_table_range(a, n, &bufs[nb], &offs[nb]);
+                if (!(a & 3) && !in) {  // (a chunk nothing has touched yet - GPU-only output: backed and imported first; it
+                    // was skipped until the game's CPU happened to touch that chunk)
+                    extern void gpuheap_touch(uint64_t addr, uint64_t n);
+                    gpuheap_touch(a, n);
+                    gmem_info();
+                    in = gmem_table_range(a, n, &bufs[nb], &offs[nb]);
+                    static int told;
+                    if (in && told++ < 3) LOG("[xfb] capture into a heap chunk not imported yet: imported first (%llx +%llu)\n", (unsigned long long)a, (unsigned long long)n);
+                }
+                if (!(a & 3) && !in) in = gmem_bridge_for(a, n) && gmem_table_range(a, n, &bufs[nb], &offs[nb]);  // (across a chunk boundary: its bridge)
+                if (!in) { xfb_on = false; break; }
                 sizes[nb] = n; nb++;
                 continue;
             }
