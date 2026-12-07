@@ -138,8 +138,9 @@ void missions_give_rewards(const char *id) {
         int a = 0, n = 1;
         if (sscanf(t, "money:%d", &a) == 1 && a > 0) {
             int64_t m = 0;
-            if (warp_work("money", 0, 0, &m)) warp_work("money", 1, m + a, NULL);
-            LOG("[team] reward: %d money\n", a);
+            int64_t after = -1;
+            if (warp_work("money", 0, 0, &m)) warp_work("money", 1, m + a, NULL), warp_work("money", 0, 0, &after);
+            LOG("[team] reward: %d money (%lld -> %lld)\n", a, (long long)m, (long long)after);
         } else if (sscanf(t, "item:%dx%d", &a, &n) >= 1 && a > 0 && n > 0 && n < 1000) {
             char code[96];
             snprintf(code, sizeof code, "C0C062DE5AED06885.SB01A9B29CD4CC6CB(%d, %d) return 1", a, n);  // (AddItem: hle/modapi.c)
