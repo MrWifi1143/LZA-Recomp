@@ -1,0 +1,52 @@
+[
+    {
+        "UpdateStageName": "lzaserver Download",
+        "UpdateSourcePlatform": "Windows",
+        "UpdateSource": "GithubRelease",
+        "UpdateSourceArgs": "MrWifi1143/ZA-Recomp",
+        "UpdateSourceData": "lzaserver-windows-x86_64.zip",
+        "UpdateSourceTarget": "{{$FullBaseDir}}",
+        "OverwriteExistingFiles": true,
+        "UnzipUpdateSource": true,
+        "DeleteAfterExtract": true
+    },
+    {
+        "UpdateStageName": "lzaserver Download",
+        "UpdateSourcePlatform": "Linux",
+        "UpdateSourceArch": "x86_64",
+        "UpdateSource": "GithubRelease",
+        "UpdateSourceArgs": "MrWifi1143/ZA-Recomp",
+        "UpdateSourceData": "lzaserver-linux-x86_64.tar.gz",
+        "UpdateSourceTarget": "{{$FullBaseDir}}",
+        "OverwriteExistingFiles": true,
+        "UnzipUpdateSource": true,
+        "DeleteAfterExtract": true
+    },
+    {
+        "UpdateStageName": "lzaserver Download",
+        "UpdateSourcePlatform": "Linux",
+        "UpdateSourceArch": "aarch64",
+        "UpdateSource": "GithubRelease",
+        "UpdateSourceArgs": "MrWifi1143/ZA-Recomp",
+        "UpdateSourceData": "lzaserver-linux-arm64.tar.gz",
+        "UpdateSourceTarget": "{{$FullBaseDir}}",
+        "OverwriteExistingFiles": true,
+        "UnzipUpdateSource": true,
+        "DeleteAfterExtract": true
+    },
+    {
+        "UpdateStageName": "Set Executable Flag",
+        "UpdateSourcePlatform": "Linux",
+        "UpdateSource": "SetExecutableFlag",
+        "UpdateSourceArgs": "{{$FullBaseDir}}lzaserver",
+        "SkipOnFailure": false
+    },
+    {
+        "UpdateStageName": "Settings File",
+        "UpdateSourcePlatform": "All",
+        "UpdateSource": "CreateFile",
+        "UpdateSourceData": "[server]\nname = A Legends recomp server\nmode = link\nport = 39200\nbind =\nmax_players = 64\naccounts = required\nsignups = open\ndata = lzaserver-data\ncert =\nkey =\nsave_max_mb = 32\nsave_versions = 10\nquota_mb = 256\nmax_accounts = 1000\nworld_time = cycle\nworld_crowd = 16\nworld_near = 120\nteams = on\n",
+        "UpdateSourceArgs": "{{$FullBaseDir}}lzaserver.ini",
+        "OverwriteExistingFiles": false
+    }
+]

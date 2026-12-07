@@ -1,0 +1,9 @@
+[
+    {
+        "Protocol": "Both",
+        "Port": 39200,
+        "Ref": "ServerPort",
+        "Name": "Server Port",
+        "Description": "Play (UDP) and accounts / save sync (TCP, TLS) - forward both on the router"
+    }
+]

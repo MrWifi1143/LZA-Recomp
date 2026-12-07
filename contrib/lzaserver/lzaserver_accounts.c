@@ -34,6 +34,7 @@ typedef SOCKET sock_t;
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -64,7 +65,11 @@ typedef int sock_t;
 #define MAX_SESSIONS 10
 #define SESSION_DAYS 180
 #define MAX_GAMES 8
+#ifdef LZA_FUZZ
+#define ARGON_BLOCKS 8  // (the fuzzer: fast)
+#else
 #define ARGON_BLOCKS 19456  // (KiB: 19 MiB)
+#endif
 #define ARGON_PASSES 2
 #define ARGON_CONCURRENT 2  // (hashes at once: memory bound)
 // tries: login failures per address / per account in 10 minutes, new accounts per address per hour
@@ -511,7 +516,15 @@ static long long user_bytes(const char *name, int *ngames, bool *has_game, const
 }
 
 // ---- the connection: framing over TLS
-typedef struct { sock_t s; char ip[64]; mbedtls_ssl_context ssl; } Conn;
+typedef struct {
+    sock_t s;
+    char ip[64];
+    mbedtls_ssl_context ssl;
+#ifdef LZA_FUZZ
+    const uint8_t *fz;  // (the fuzzer's bytes stand in for what the client sends: contrib/lzaserver/fuzz)
+    size_t fzn;
+#endif
+} Conn;
 static int net_send(void *ctx, const unsigned char *b, size_t n) {
     int r = (int)send(((Conn *)ctx)->s, (const char *)b, (int)n, 0);
     return r < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : r;
@@ -521,6 +534,11 @@ static int net_recv(void *ctx, unsigned char *b, size_t n) {
     return r < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : r == 0 ? MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY : r;
 }
 static bool tls_read(Conn *c, void *p, size_t n) {
+#ifdef LZA_FUZZ
+    if (n > c->fzn) return false;
+    memcpy(p, c->fz, n), c->fz += n, c->fzn -= n;
+    return true;
+#endif
     uint8_t *b = p;
     while (n) {
         int r = mbedtls_ssl_read(&c->ssl, b, n);
@@ -531,6 +549,10 @@ static bool tls_read(Conn *c, void *p, size_t n) {
     return true;
 }
 static bool tls_write(Conn *c, const void *p, size_t n) {
+#ifdef LZA_FUZZ
+    (void)c, (void)p, (void)n;
+    return true;
+#endif
     const uint8_t *b = p;
     while (n) {
         int r = mbedtls_ssl_write(&c->ssl, b, n);
@@ -761,22 +783,9 @@ static bool do_save(Conn *c, char **f, int nf, const char *body, uint32_t bn) {
     return replyf(c, "OK %s", line);
 }
 
-static void *conn_thread(void *arg) {
-    Conn *c = arg;
-#ifdef _WIN32
-    DWORD tv = IO_TIMEOUT_S * 1000;
-#else
-    struct timeval tv = {IO_TIMEOUT_S, 0};
-#endif
-    setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
-    setsockopt(c->s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
-    mbedtls_ssl_init(&c->ssl);
+// The requests of one connection (after the TLS handshake; LZA_FUZZ: the fuzzer's bytes)
+static void serve(Conn *c) {
     char *body = NULL;
-    if (mbedtls_ssl_setup(&c->ssl, &g_conf)) goto done;
-    mbedtls_ssl_set_bio(&c->ssl, c, net_send, net_recv, NULL);
-    int r;
-    while ((r = mbedtls_ssl_handshake(&c->ssl)) != 0)
-        if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) goto done;
     for (int req = 0; req < MAX_REQUESTS_PER_CONN; req++) {
         uint32_t h[2];
         char head[ACCT_MAX_HEADER + 1];
@@ -826,9 +835,26 @@ static void *conn_thread(void *arg) {
         else ok = replyf(c, "ERR bad Unknown request");
         if (!ok) break;
     }
+    free(body);
+}
+static void *conn_thread(void *arg) {
+    Conn *c = arg;
+#ifdef _WIN32
+    DWORD tv = IO_TIMEOUT_S * 1000;
+#else
+    struct timeval tv = {IO_TIMEOUT_S, 0};
+#endif
+    setsockopt(c->s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+    setsockopt(c->s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
+    mbedtls_ssl_init(&c->ssl);
+    if (mbedtls_ssl_setup(&c->ssl, &g_conf)) goto done;
+    mbedtls_ssl_set_bio(&c->ssl, c, net_send, net_recv, NULL);
+    int r;
+    while ((r = mbedtls_ssl_handshake(&c->ssl)) != 0)
+        if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) goto done;
+    serve(c);
     mbedtls_ssl_close_notify(&c->ssl);
 done:
-    free(body);
     mbedtls_ssl_free(&c->ssl);
     closesock(c->s);
     pthread_mutex_lock(&g_lim);
@@ -931,7 +957,8 @@ static void fingerprint(char *out) {  // (what the game pins: SHA-256 of the pub
     for (int i = 0; i < 32; i++) sprintf(out + 3 * i, "%02x%s", h[i], i < 31 ? ":" : "");
 }
 
-static bool crypto_setup(void) {
+static bool crypto_once(void);
+static bool crypto_setup(void) {  // (once: crypto_once)
     if (psa_crypto_init() != PSA_SUCCESS) return false;
     mbedtls_entropy_init(&g_entropy);
     mbedtls_ctr_drbg_init(&g_drbg);
@@ -940,7 +967,7 @@ static bool crypto_setup(void) {
 
 int accounts_start(const AccountsOptions *o) {
     g_o = *o;
-    if (!crypto_setup()) {
+    if (!crypto_once()) {
         fprintf(stderr, "lzaserver: accounts: no random numbers\n");
         return 1;
     }
@@ -1000,43 +1027,98 @@ int accounts_start(const AccountsOptions *o) {
     return 0;
 }
 
-// lzaserver --add-user <name> (the operator, with new accounts closed): the password from the first line of stdin
-int accounts_add_user(const AccountsOptions *o, const char *name_in) {
-    g_o = *o;
-    if (!crypto_setup()) return 1;
-    char name[64], pw[ACCT_PASS_MAX + 2];
-    snprintf(name, sizeof name, "%s", name_in);
+// The operator's account commands (lzaserver's console, or `lzaserver --add-user NAME` with the password on stdin):
+// make an account / set a new password (its sessions and play tickets end: signed out everywhere). Usable while the
+// server runs (any thread) or before it starts. 0 done; else a reason in err.
+static bool g_crypto_up;
+static bool crypto_once(void) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    if (!g_crypto_up) g_crypto_up = crypto_setup();
+    pthread_mutex_unlock(&m);
+    return g_crypto_up;
+}
+static void tickets_drop_name(const char *name) {
+    pthread_mutex_lock(&g_tick);
+    for (int i = 0; i < MAX_TICKETS; i++)
+        if (g_tickets[i].used && !strcmp(g_tickets[i].name, name)) crypto_wipe(&g_tickets[i], sizeof g_tickets[i]);
+    pthread_mutex_unlock(&g_tick);
+}
+int accounts_admin_user(const char *name_in, const char *pw, bool reset, char *err, size_t en) {
+    if (!crypto_once()) return snprintf(err, en, "no random numbers"), 1;
+    char name[64];
+    snprintf(name, sizeof name, "%s", name_in ? name_in : "");
     for (char *q = name; *q; q++)
         if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
-    if (!valid_name(name)) {
-        fprintf(stderr, "names are 3-24 of a-z 0-9 _ . -\n");
-        return 2;
-    }
-    fprintf(stderr, "password for %s (one line): ", name);
-    if (!fgets(pw, sizeof pw, stdin)) return 2;
-    pw[strcspn(pw, "\r\n")] = 0;
-    if (strlen(pw) < ACCT_PASS_MIN) {
-        fprintf(stderr, "at least %d characters\n", ACCT_PASS_MIN);
-        return 2;
-    }
+    if (!valid_name(name)) return snprintf(err, en, "names are 3-24 of a-z 0-9 _ . -"), 2;
+    if (!pw || strlen(pw) < ACCT_PASS_MIN || strlen(pw) > ACCT_PASS_MAX)
+        return snprintf(err, en, "passwords are %d-%d characters", ACCT_PASS_MIN, ACCT_PASS_MAX), 2;
     char p[600];
     mkdir_(g_o.data);
     snprintf(p, sizeof p, "%s/users", g_o.data);
     mkdir_(p);
-    Account a = {ARGON_BLOCKS, ARGON_PASSES, {0}, {0}, now_s()};
-    if (account_load(name, &a)) {
-        fprintf(stderr, "%s exists\n", name);
-        return 1;
+    Account a;
+    pthread_mutex_lock(&g_store);
+    bool have = account_load(name, &a);
+    int n = count_accounts();
+    pthread_mutex_unlock(&g_store);
+    if (have && !reset) return snprintf(err, en, "%s exists (resetpw to give it a new password)", name), 1;
+    if (!have && reset) return snprintf(err, en, "no account %s", name), 1;
+    if (!have && g_o.max_accounts > 0 && n >= g_o.max_accounts) return snprintf(err, en, "the server is full (max_accounts)"), 1;
+    Account na;
+    memset(&na, 0, sizeof na);
+    na.blocks = ARGON_BLOCKS, na.passes = ARGON_PASSES, na.created = have ? a.created : now_s();
+    rnd(na.salt, 16);
+    argon2id((const uint8_t *)pw, strlen(pw), na.salt, na.blocks, na.passes, na.hash);
+    pthread_mutex_lock(&g_store);
+    if (!have) {
+        user_path(p, sizeof p, name, "");
+        mkdir_(p);
+        user_path(p, sizeof p, name, "saves");
+        mkdir_(p);
     }
-    a.blocks = ARGON_BLOCKS, a.passes = ARGON_PASSES, a.created = now_s();
-    rnd(a.salt, 16);
-    argon2id((const uint8_t *)pw, strlen(pw), a.salt, a.blocks, a.passes, a.hash);
-    crypto_wipe(pw, sizeof pw);
-    user_path(p, sizeof p, name, "");
-    mkdir_(p);
-    user_path(p, sizeof p, name, "saves");
-    mkdir_(p);
-    if (!account_save(name, &a)) return 1;
-    printf("account %s made\n", name);
+    bool ok = account_save(name, &na);
+    if (ok && reset) {  // (signed out everywhere: its sessions gone)
+        user_path(p, sizeof p, name, "sessions");
+        remove(p);
+    }
+    pthread_mutex_unlock(&g_store);
+    crypto_wipe(&na, sizeof na);
+    if (!ok) return snprintf(err, en, "couldn't write the account file"), 1;
+    if (reset) tickets_drop_name(name);
+    snprintf(err, en, "%s", name);
     return 0;
+}
+void accounts_set_signup(bool open) { g_o.signup = open; }
+bool accounts_signup_open(void) { return g_o.signup; }
+int accounts_count(void) {
+    pthread_mutex_lock(&g_store);
+    int n = count_accounts();
+    pthread_mutex_unlock(&g_store);
+    return n;
+}
+// Random readable password for the console's `adduser NAME` without one (12 of a-z 2-9, no look-alikes)
+void accounts_random_password(char *out, size_t n) {
+    static const char set[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    uint8_t r[32];
+    crypto_once();
+    rnd(r, sizeof r);
+    size_t k = n - 1 < 14 ? n - 1 : 14;
+    for (size_t i = 0; i < k; i++) out[i] = set[r[i] % (sizeof set - 1)];
+    out[k] = 0;
+    crypto_wipe(r, sizeof r);
+}
+
+// lzaserver --add-user <name> (before the server starts): the password from the first line of stdin
+int accounts_add_user(const AccountsOptions *o, const char *name_in) {
+    g_o = *o;
+    char pw[ACCT_PASS_MAX + 2], err[160];
+    fprintf(stderr, "password for %s (one line): ", name_in);
+    if (!fgets(pw, sizeof pw, stdin)) return 2;
+    pw[strcspn(pw, "\r\n")] = 0;
+    int r = accounts_admin_user(name_in, pw, false, err, sizeof err);
+    crypto_wipe(pw, sizeof pw);
+    if (r) fprintf(stderr, "%s\n", err);
+    else printf("account %s made\n", err);
+    return r;
 }

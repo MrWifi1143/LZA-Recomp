@@ -1,0 +1,233 @@
+[
+    {
+        "DisplayName": "Server Name",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Server:dns:1",
+        "Description": "The name players see in the launcher's Online tab",
+        "Keywords": "server,name",
+        "FieldName": "name",
+        "InputType": "text",
+        "ParamFieldName": "server.name",
+        "DefaultValue": "A Legends recomp server",
+        "EnumValues": {},
+        "Required": true,
+        "MaxLength": 40
+    },
+    {
+        "DisplayName": "Mode",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Server:dns:1",
+        "Description": "link: Link Trades and Private Battles by Link Code only. world: also a shared world - everyone on the server sees everyone in the field, and the time of day follows the server. Players' games follow this; they tick nothing.",
+        "Keywords": "mode",
+        "FieldName": "mode",
+        "InputType": "enum",
+        "ParamFieldName": "server.mode",
+        "DefaultValue": "link",
+        "EnumValues": {
+            "link": "Link Play only (trades / battles by code)",
+            "world": "Shared world (everyone sees everyone)"
+        }
+    },
+    {
+        "DisplayName": "Player Limit",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Server:dns:1",
+        "Description": "Players on the server at once",
+        "Keywords": "player,limit",
+        "FieldName": "$MaxUsers",
+        "InputType": "number",
+        "ParamFieldName": "server.max_players",
+        "DefaultValue": "64",
+        "EnumValues": {},
+        "MinValue": "2",
+        "MaxValue": "4096"
+    },
+    {
+        "DisplayName": "Teams",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Server:dns:1",
+        "Description": "Teams of up to 4 (made / joined in the game with a code): teammates trade and battle without typing codes, and the leader's missions are shared",
+        "Keywords": "teams",
+        "FieldName": "teams",
+        "InputType": "checkbox",
+        "ParamFieldName": "server.teams",
+        "DefaultValue": "on",
+        "EnumValues": {
+            "False": "off",
+            "True": "on"
+        }
+    },
+    {
+        "DisplayName": "Listen Port",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Server:dns:1",
+        "Description": "",
+        "Keywords": "listen,port",
+        "FieldName": "$ServerPort",
+        "InputType": "number",
+        "ParamFieldName": "server.port",
+        "DefaultValue": "39200",
+        "EnumValues": {},
+        "Hidden": true,
+        "ExcludeFromImport": true
+    },
+    {
+        "DisplayName": "Accounts",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "required: only signed-in players play (and get save sync) - recommended. open: accounts keep saves, anyone plays. none: no accounts, anyone plays.",
+        "Keywords": "accounts",
+        "FieldName": "accounts",
+        "InputType": "enum",
+        "ParamFieldName": "server.accounts",
+        "DefaultValue": "required",
+        "EnumValues": {
+            "required": "Required to play (recommended)",
+            "open": "Optional (save sync only)",
+            "none": "None"
+        }
+    },
+    {
+        "DisplayName": "New Accounts From The Game",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "open: players make accounts in the game (Options > Online). closed: only you, with the console command adduser NAME",
+        "Keywords": "new,accounts,from,the,game",
+        "FieldName": "signups",
+        "InputType": "enum",
+        "ParamFieldName": "server.signups",
+        "DefaultValue": "open",
+        "EnumValues": {
+            "open": "Open",
+            "closed": "Closed (adduser in the console)"
+        }
+    },
+    {
+        "DisplayName": "Data Folder",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "Accounts, saves and the server's TLS certificate - back it up",
+        "Keywords": "data,folder",
+        "FieldName": "data",
+        "InputType": "text",
+        "ParamFieldName": "server.data",
+        "DefaultValue": "lzaserver-data",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "TLS Certificate (PEM)",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "Your own certificate (e.g. Let's Encrypt for your domain). Empty: the server makes its own at the first start",
+        "Keywords": "tls,certificate,(pem)",
+        "FieldName": "cert",
+        "InputType": "text",
+        "ParamFieldName": "server.cert",
+        "DefaultValue": "",
+        "EnumValues": {},
+        "Placeholder": "(the server's own)"
+    },
+    {
+        "DisplayName": "TLS Key (PEM)",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "The key for that certificate",
+        "Keywords": "tls,key,(pem)",
+        "FieldName": "key",
+        "InputType": "text",
+        "ParamFieldName": "server.key",
+        "DefaultValue": "",
+        "EnumValues": {},
+        "Placeholder": "(the server's own)"
+    },
+    {
+        "DisplayName": "Largest Save",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "A Z-A save is about 6 MB",
+        "Keywords": "largest,save",
+        "FieldName": "save_max_mb",
+        "InputType": "number",
+        "ParamFieldName": "server.save_max_mb",
+        "DefaultValue": "32",
+        "EnumValues": {},
+        "Suffix": "MB",
+        "MinValue": "1"
+    },
+    {
+        "DisplayName": "Save Versions Kept",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "Versions of each game's save kept per account",
+        "Keywords": "save,versions,kept",
+        "FieldName": "save_versions",
+        "InputType": "number",
+        "ParamFieldName": "server.save_versions",
+        "DefaultValue": "10",
+        "EnumValues": {},
+        "MinValue": "1"
+    },
+    {
+        "DisplayName": "Space Per Account",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "All versions of all games together",
+        "Keywords": "space,per,account",
+        "FieldName": "quota_mb",
+        "InputType": "number",
+        "ParamFieldName": "server.quota_mb",
+        "DefaultValue": "256",
+        "EnumValues": {},
+        "Suffix": "MB"
+    },
+    {
+        "DisplayName": "Most Accounts",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "Accounts:person:2",
+        "Description": "",
+        "Keywords": "most,accounts",
+        "FieldName": "max_accounts",
+        "InputType": "number",
+        "ParamFieldName": "server.max_accounts",
+        "DefaultValue": "1000",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "World Time",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "World:public:3",
+        "Description": "world mode: cycle = days pass as in the games (the server keeps the clock); HH:MM (24 h) = always that time",
+        "Keywords": "world,time",
+        "FieldName": "world_time",
+        "InputType": "text",
+        "ParamFieldName": "server.world_time",
+        "DefaultValue": "cycle",
+        "EnumValues": {},
+        "Placeholder": "cycle"
+    },
+    {
+        "DisplayName": "Crowd Size",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "World:public:3",
+        "Description": "With more players than this in one game's world, far players' positions are sent less often",
+        "Keywords": "crowd,size",
+        "FieldName": "world_crowd",
+        "InputType": "number",
+        "ParamFieldName": "server.world_crowd",
+        "DefaultValue": "16",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "Near Distance",
+        "Category": "Legends Recomp Server:sports_esports",
+        "Subcategory": "World:public:3",
+        "Description": "Players nearer than this always get each other's positions at full rate",
+        "Keywords": "near,distance",
+        "FieldName": "world_near",
+        "InputType": "number",
+        "ParamFieldName": "server.world_near",
+        "DefaultValue": "120",
+        "EnumValues": {},
+        "Suffix": "m"
+    }
+]

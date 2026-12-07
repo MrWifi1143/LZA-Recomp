@@ -1,0 +1,36 @@
+# systemd unit for lzaserver (Linux). Install:
+#   sudo install -m 755 lzaserver /usr/local/bin/lzaserver
+#   sudo cp lzaserver.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now lzaserver
+# Settings: /var/lib/lzaserver/lzaserver.ini (written at the first start; edit, then `sudo systemctl restart lzaserver`).
+# Log: `journalctl -u lzaserver -f`. Console commands (adduser, resetpw, players ...): systemd gives it no console - stop
+# the service and run `sudo -u lzaserver ...` by hand, or use `lzaserver --data /var/lib/lzaserver/lzaserver-data
+# --add-user NAME` while it runs (accounts are files: no restart needed). Guide: docs/server-guide.md.
+[Unit]
+Description=lzaserver - online server for PL:A Recomp / PL:Z-A Recomp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/lzaserver --config /var/lib/lzaserver/lzaserver.ini --data /var/lib/lzaserver/lzaserver-data
+WorkingDirectory=/var/lib/lzaserver
+DynamicUser=yes
+StateDirectory=lzaserver
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
