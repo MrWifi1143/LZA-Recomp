@@ -1634,9 +1634,15 @@ void backend_present(NvnTexture *t) {
                                           (unsigned long long)(bud[h].usage >> 20), (unsigned long long)(bud[h].budget >> 20));
                     }
                     extern unsigned vk_gmem_imported_mb(void);
-                    LOG("[mem] game %llu MB in RAM (%llu MB committed), PC %llu MB free of %llu; guest heap imported %u MB%s\n",
+                    extern unsigned vk_gmem_bridges(void);
+                    extern uint64_t vk_gmem_bridge_uses(void);
+                    extern uint64_t g_gpuw_stale[5];  // (exec.c: GPU-written data drawn from a CPU copy / captures skipped)
+                    LOG("[mem] game %llu MB in RAM (%llu MB committed), PC %llu MB free of %llu; guest heap imported %u MB%s; "
+                        "GPU data read stale: %llu captures, %llu vertex, %llu index, %llu uniform, %llu indirect indices cut (%u heap bridges, used %llu times)\n",
                         (unsigned long long)rss, (unsigned long long)commit, (unsigned long long)avail, (unsigned long long)total,
-                        vk_gmem_imported_mb(), gpu);
+                        vk_gmem_imported_mb(), gpu, (unsigned long long)g_gpuw_stale[0], (unsigned long long)g_gpuw_stale[1],
+                        (unsigned long long)g_gpuw_stale[2], (unsigned long long)g_gpuw_stale[3], (unsigned long long)g_gpuw_stale[4], vk_gmem_bridges(),
+                        (unsigned long long)vk_gmem_bridge_uses());
                 }
             }
             {   // (research, LARECOMP_MEM_LOG=1: GPU memory per heap - what VMA holds, what the driver counts, the budget)

@@ -3593,6 +3593,26 @@ void camscan(uint64_t cbuf) {
 }
 
 static int g_ubo_direct = -1;  // constant buffers bound in place (1) or copied per draw (0); cbuf_info
+// Data the GPU writes (gpuw: compute output, transform feedback) that a draw could NOT read in place where it lies: copied
+// by the CPU when the draw was recorded (before the GPU writes it - stale, or garbage the first time) or, for a capture,
+// not captured at all. Each is a model drawn from old vertex data (stretched into spikes / sheets). Counted always and
+// shown in the [mem] line every 30 s (device.c): [0] captures skipped, [1] vertex streams, [2] index ranges, [3] uniforms;
+// [4] (chunk table) indirect draws whose indices run past their heap chunk's end - cut there, the rest read as index 0
+// (robust buffer access): triangles pulled to one vertex, spikes.
+uint64_t g_gpuw_stale[5];
+static bool gpuw_overlaps(uint64_t a, uint64_t n);
+static bool gmem_bridge_for(uint64_t addr, uint64_t size);
+static void gpuw_stale_note(int kind, uint64_t a, uint64_t n) {
+    g_gpuw_stale[kind]++;
+    static int told[5];
+    static const char *what[5] = {"transform feedback capture skipped", "vertex stream", "index range", "uniform buffer",
+                                  "indirect draw's indices cut at a heap chunk's end"};
+    if (told[kind]++ < 3) {
+        uint64_t c = 64ull << 20, o = a >= HEAP_BASE ? a - HEAP_BASE : 0;
+        LOG("[vk] GPU-written data read stale (%s): %llx +%llu, heap chunks %llu..%llu (frame %llu)\n", what[kind], (unsigned long long)a,
+            (unsigned long long)n, (unsigned long long)(o / c), (unsigned long long)((o + (n ? n : 1) - 1) / c), (unsigned long long)vk_frame_counter());
+    }
+}
 // Ranges the game updates inline (UpdateUniformBuffer: written between draws of one list, which in place would all read
 // the last value): constant buffers over them are copied per draw, the rest stay in place. Legends Z-A has a few.
 #define NINLINE 256
@@ -3714,11 +3734,14 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         VkBuffer gb;
         VkDeviceSize goff;
         uint64_t align = g_vk.props.limits.minUniformBufferOffsetAlignment;
-        if (!(r.addr % (align ? align : 256)) && vk_guest_direct(r.addr, size, &gb, &goff)) {
+        if (!(r.addr % (align ? align : 256)) &&
+            (vk_guest_direct(r.addr, size, &gb, &goff) ||  // (GPU-written, across a heap chunk boundary: its bridge)
+             (gpuw_overlaps(r.addr, size) && gmem_bridge_for(r.addr, size) && vk_guest_direct(r.addr, size, &gb, &goff)))) {
             if (skinned_vs) g_exp_count[1]++;
             return ubo_span((VkSpan){.buf = gb, .off = goff}, size);
         }
         if (skinned_vs) g_exp_count[2]++;
+        if (gpuw_overlaps(r.addr, size)) gpuw_stale_note(3, r.addr, size);
     }
     if (ip_enabled()) {  // frame interpolation: recorded, or the blended copy in the replay
         const void *d = ip_cbuf(stage, k, r.addr, (uint32_t)size);
@@ -3852,7 +3875,8 @@ static bool gmem_host_chunk(unsigned k, uint64_t chunk, uint32_t type_bits, VkDe
 // each imported chunk is a buffer of its own with its own GPU address, and shaders find a word's chunk in a table
 // (gmem_ref_info). Chunks not imported yet point at one zero-filled 64 MB buffer (reads 0, as the sparse buffer's
 // unbound range). Vertex, index and uniform data, and transform feedback, read in place from one chunk's buffer; a
-// range across two chunks is copied instead (guest_direct; transform feedback: skipped).
+// range across two chunks is copied instead (guest_direct), or, if the GPU writes it, used in place through a bridge
+// over that boundary (gmem_bridge_for; before: copied stale, transform feedback skipped).
 static VkBuffer gmem_cbuf[GMEM_MAX_CHUNKS];          // (chunk table) chunk k's buffer over its host import
 static VkDeviceAddress gmem_caddr[GMEM_MAX_CHUNKS];  // its GPU address
 static VkBuffer gmem_zbuf;                           // (chunk table) what chunks not imported read: zeros
@@ -4214,13 +4238,114 @@ static bool gpuw_overlaps(uint64_t a, uint64_t n) {
     return lo < ngpuw && gpuw[lo].a < e;
 }
 
-// (chunk table) [addr, addr + size) of the guest heap in one imported chunk: its buffer and the offset there. A range
-// across two chunks (no one buffer holds it) or in one not imported: false (the caller copies it, or skips it)
+// (chunk table) Bridges: data the GPU writes across a chunk boundary (a transform feedback capture, a compute output, or a
+// vertex / index / uniform range holding one) has no one chunk buffer to be read or written in place: the capture was
+// skipped and the draws read a CPU copy made before the GPU wrote it - old vertices, models stretched into spikes and
+// sheets on integrated Radeons on Windows (the chunk table's home), more of them the longer the game ran (more of the
+// heap in use, more buffers across boundaries). A bridge is one more host import of the same memory around boundary
+// k|k+1, [boundary - 32 MB, boundary + 32 MB), as a buffer of its own: such a range is used in place there. Made only
+// where GPU-written data straddles (a few boundaries: at most one 64 MB import each, the pages already pinned by the
+// chunks' imports). A driver that refuses the second import: that boundary keeps the copy (logged once).
+// LARECOMP_GMEM_BRIDGE=0: never (the old behaviour, to compare). Research, LARECOMP_TEST_BRIDGE=1: GPU-written data within
+// 32 MB of a boundary goes through its bridge too, straddling or not (the aliases checked where no straddle comes up).
+#define GMEM_BRIDGE_HALF (32ull << 20)
+static VkBuffer gmem_bbuf[GMEM_MAX_CHUNKS];        // bridge over the boundary at the end of chunk k
+static VkDeviceMemory gmem_bmem[GMEM_MAX_CHUNKS];
+static bool gmem_bfailed[GMEM_MAX_CHUNKS];
+static unsigned gmem_bridges;
+static uint64_t gmem_bridge_uses;                  // ranges across a boundary bound through a bridge
+unsigned vk_gmem_bridges(void);
+unsigned vk_gmem_bridges(void) { return gmem_bridges; }  // (device.c's [mem] line)
+uint64_t vk_gmem_bridge_uses(void);
+uint64_t vk_gmem_bridge_uses(void) { return gmem_bridge_uses; }
+static bool gmem_bridge_test(void) {
+    static int on = -1;
+    if (on < 0) on = ENV("LARECOMP_TEST_BRIDGE") && *ENV("LARECOMP_TEST_BRIDGE") == '1';
+    return on;
+}
+static bool gmem_bridge_wanted(void) {
+    static int on = -1;
+    if (on < 0) on = !(ENV("LARECOMP_GMEM_BRIDGE") && *ENV("LARECOMP_GMEM_BRIDGE") == '0');
+    return on;
+}
+static bool gmem_bridge_make(unsigned k) {
+    if (gmem_bbuf[k]) return true;
+    if (gmem_bfailed[k] || !gmem_bridge_wanted() || k + 1 >= MAXWELL_GMEM_TABLE_N || !gmem_cbuf[k] || !gmem_cbuf[k + 1] ||
+        gmem_chunk_size < 2 * GMEM_BRIDGE_HALF)
+        return false;
+    gmem_bfailed[k] = true;  // (until it worked)
+    uint64_t at = HEAP_BASE + (uint64_t)(k + 1) * gmem_chunk_size - GMEM_BRIDGE_HALF, len = 2 * GMEM_BRIDGE_HALF;
+    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = len, .usage = gmem_usage()};
+    VkBuffer b;
+    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &b) != VK_SUCCESS) { LOG("[vk] guest heap bridge %u|%u: no buffer\n", k, k + 1); return false; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g_vk.dev, b, &req);
+    static PFN_vkGetMemoryHostPointerPropertiesEXT props;
+    if (!props) props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
+    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    VkResult r = props ? props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, (void *)(uintptr_t)at, &mp)
+                       : VK_ERROR_EXTENSION_NOT_PRESENT;
+    uint32_t bits = mp.memoryTypeBits & req.memoryTypeBits;
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    if (r == VK_SUCCESS && bits) {
+        VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+                                                .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                                .pHostPointer = (void *)(uintptr_t)at};
+        VkMemoryAllocateFlagsInfo af = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &imp,
+                                        .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &af, .allocationSize = len,
+                                   .memoryTypeIndex = (uint32_t)__builtin_ctz(bits)};
+        r = vkAllocateMemory(g_vk.dev, &ai, NULL, &m);
+        if (r == VK_SUCCESS && (r = vkBindBufferMemory(g_vk.dev, b, m, 0)) != VK_SUCCESS) vkFreeMemory(g_vk.dev, m, NULL), m = VK_NULL_HANDLE;
+    } else if (r == VK_SUCCESS) r = VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (!m) {
+        vkDestroyBuffer(g_vk.dev, b, NULL);
+        static int told;
+        if (told++ < 4) LOG("[vk] guest heap bridge %u|%u: the driver refused a second import of %llx (%d, memory types %#x / %#x): "
+                            "GPU-written data across it stays copied\n", k, k + 1, (unsigned long long)at, (int)r, mp.memoryTypeBits, req.memoryTypeBits);
+        return false;
+    }
+    gmem_bbuf[k] = b, gmem_bmem[k] = m, gmem_bfailed[k] = false;
+    gmem_bridges++;
+    LOG("[vk] guest heap bridge %u|%u: GPU-written data across the chunk boundary %llx used in place (%u bridges, frame %llu)\n", k, k + 1,
+        (unsigned long long)(at + GMEM_BRIDGE_HALF), gmem_bridges, (unsigned long long)vk_frame_counter());
+    return true;
+}
+// (chunk table) the bridge for [addr, addr + size) across a chunk boundary, made now if it has none: false if it can't be
+// (more than one boundary, too far from it, the chunks not imported, refused)
+static bool gmem_bridge_for(uint64_t addr, uint64_t size) {
+    if (!gmem_table_backed() || addr < HEAP_BASE || !size) return false;
+    gmem_info();  // (chunks backed since: imported first)
+    if (!gmem_chunk_size) return false;
+    uint64_t o = addr - HEAP_BASE, k = o / gmem_chunk_size, ke = (o + size - 1) / gmem_chunk_size, b = (k + 1) * gmem_chunk_size;
+    if (gmem_bridge_test() && ke == k && k >= 1 && o + size <= k * gmem_chunk_size + GMEM_BRIDGE_HALF) k--, ke++, b -= gmem_chunk_size;  // (test)
+    else if (gmem_bridge_test() && ke == k && o >= b - GMEM_BRIDGE_HALF) ke++;
+    if (ke != k + 1 || k >= GMEM_MAX_CHUNKS || o < b - GMEM_BRIDGE_HALF || o + size > b + GMEM_BRIDGE_HALF) return false;
+    return gmem_bridge_make((unsigned)k);
+}
+
+// (chunk table) [addr, addr + size) of the guest heap in one imported chunk, or across a boundary that has a bridge: its
+// buffer and the offset there. A range across two chunks without one (no one buffer holds it) or in one not imported:
+// false (the caller copies it, or skips it)
 static bool gmem_table_range(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     if (addr < HEAP_BASE || !gmem_chunk_size) return false;
     uint64_t o = addr - HEAP_BASE, k = o / gmem_chunk_size;
     if (k >= MAXWELL_GMEM_TABLE_N || !gmem_cbuf[k]) return false;
+    if (gmem_bridge_test() && size) {  // (research: in one chunk, but its bridge has it - used, as a straddle would)
+        uint64_t lo = k * gmem_chunk_size, hi = lo + gmem_chunk_size;
+        if (k >= 1 && gmem_bbuf[k - 1] && o + size <= lo + GMEM_BRIDGE_HALF) { *buf = gmem_bbuf[k - 1]; *off = o - (lo - GMEM_BRIDGE_HALF); return true; }
+        if (gmem_bbuf[k] && o >= hi - GMEM_BRIDGE_HALF && o + size <= hi) { *buf = gmem_bbuf[k]; *off = o - (hi - GMEM_BRIDGE_HALF); return true; }
+    }
     if ((o + (size ? size : 1) - 1) / gmem_chunk_size != k) {
+        uint64_t b = (k + 1) * gmem_chunk_size;
+        if (gmem_bbuf[k] && o >= b - GMEM_BRIDGE_HALF && o + size <= b + GMEM_BRIDGE_HALF) {
+            *buf = gmem_bbuf[k];
+            *off = o - (b - GMEM_BRIDGE_HALF);
+            gmem_bridge_uses++;
+            return true;
+        }
         static unsigned logged;
         if (logged < 8 && ENV("LARECOMP_LOG_GPUHEAP"))
             logged++, LOG("[vk] guest heap: %llx+%llx spans two chunks: copied\n", (unsigned long long)addr, (unsigned long long)size);
@@ -4234,7 +4359,8 @@ static bool gmem_table_range(uint64_t addr, uint64_t size, VkBuffer *buf, VkDevi
 // [a, a + n) of the guest heap as a buffer and offset for the GPU to read or write (query results, indirect arguments):
 // the heap's one buffer (whole import, sparse buffer), or with the chunk table its chunk's
 static bool gmem_span(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
-    if (gmem_table_backed()) return gmem_table_range(a, n, buf, off);
+    if (gmem_table_backed())  // (across a chunk boundary: its bridge - the GPU writes these, or wrote them)
+        return gmem_table_range(a, n, buf, off) || (gmem_bridge_for(a, n) && gmem_table_range(a, n, buf, off));
     if (!gmem_buf || a < HEAP_BASE || a + n > HEAP_BASE + gmem_size) return false;
     *buf = gmem_buf, *off = a - HEAP_BASE;
     return true;
@@ -4274,7 +4400,7 @@ static void linear_writeback(NvnTexture *t) {
     gpuheap_touch(t->addr, size);
     VkBuffer gb;
     VkDeviceSize go;
-    if (!guest_direct(t->addr, size, &gb, &go) || go % 4) {
+    if ((!guest_direct(t->addr, size, &gb, &go) && !(gmem_bridge_for(t->addr, size) && guest_direct(t->addr, size, &gb, &go))) || go % 4) {
         static int told;
         if (!told++) LOG("[vk] linear target %ux%u at %llx: not in one guest memory buffer, not written back\n", t->width, t->height, (unsigned long long)t->addr);
         return;
@@ -4348,7 +4474,11 @@ void vk_exec_reset(void) {
         if (gmem_chunk_buf[i]) vkDestroyBuffer(g_vk.dev, gmem_chunk_buf[i], NULL), gmem_chunk_buf[i] = VK_NULL_HANDLE;
         if (gmem_cbuf[i]) vkDestroyBuffer(g_vk.dev, gmem_cbuf[i], NULL), gmem_cbuf[i] = VK_NULL_HANDLE, gmem_caddr[i] = 0;
         if (gmem_chunk[i]) vkFreeMemory(g_vk.dev, gmem_chunk[i], NULL), gmem_chunk[i] = VK_NULL_HANDLE;
+        if (gmem_bbuf[i]) vkDestroyBuffer(g_vk.dev, gmem_bbuf[i], NULL), gmem_bbuf[i] = VK_NULL_HANDLE;  // (bridges: made again as needed)
+        if (gmem_bmem[i]) vkFreeMemory(g_vk.dev, gmem_bmem[i], NULL), gmem_bmem[i] = VK_NULL_HANDLE;
+        gmem_bfailed[i] = false;
     }
+    gmem_bridges = 0;
     gmem_tab_gen++;  // (the zero buffer stays)
     gmem_chunks_imported = 0;
     gmem_size = gmem_tried = 0;
@@ -5707,7 +5837,19 @@ static void draw_(CmdRec *r, bool indexed) {
             if (gmem_table_backed() && gmem_chunk_size && iaddr >= HEAP_BASE) {  // (the chunk table: up to its chunk's end - a
                 // 4 MB window across two chunks isn't one buffer, and those draws were skipped: ~700 every 2 s in Lumiose)
                 uint64_t ce = ((iaddr - HEAP_BASE) / gmem_chunk_size + 1) * gmem_chunk_size + HEAP_BASE;
-                if (iaddr + in > ce) in = ce - iaddr;
+                if (iaddr + in > ce) {
+                    // (the draw's own reach, from its arguments in guest memory: {count, instances, first index, ...} - the
+                    // GPU may rewrite them before the draw, rarely its index range): past the chunk's end its bridge, if
+                    // it gets one (gmem_bridge_for), else cut there - the rest read as index 0, triangles pulled to one
+                    // vertex (spikes)
+                    const uint32_t *aw = (const uint32_t *)(uintptr_t)g_draw_indirect;
+                    uint64_t reach = ((uint64_t)aw[2] + aw[0]) * isz;
+                    if (reach > ce - iaddr && reach <= in && gmem_bridge_for(iaddr, in)) {}
+                    else {
+                        if (reach > ce - iaddr) gpuw_stale_note(4, iaddr, reach);
+                        in = ce - iaddr;
+                    }
+                }
             }
             if (itype == 0 || iaddr % isz || !guest_direct(iaddr, in, &ib.buf, &ib.off)) {
                 static int warned;
@@ -5721,9 +5863,12 @@ static void draw_(CmdRec *r, bool indexed) {
             itype_vk = itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
             icount = count;
             uint64_t in = (uint64_t)count * isz;
-            if (iaddr % isz == 0 && ((!gpuw_overlaps(iaddr, in) && vcache_get(iaddr, in, &ib.buf, &ib.off)) || vtx_direct(iaddr, in, &ib.buf, &ib.off))) {
+            bool igw = gpuw_overlaps(iaddr, in);
+            if (iaddr % isz == 0 && ((!igw && vcache_get(iaddr, in, &ib.buf, &ib.off)) || vtx_direct(iaddr, in, &ib.buf, &ib.off) ||
+                                     (igw && gmem_bridge_for(iaddr, in) && vtx_direct(iaddr, in, &ib.buf, &ib.off)))) {
                 scan_src = src; scan_isz = isz; scan_restart = restart;  // max_index only if a stream gets copied
             } else {
+                if (igw) gpuw_stale_note(2, iaddr, in);
                 ib = transient_gpu_copy(src, (uint64_t)count * isz + 4, 4);
                 { uint32_t m = scan_max_index(src, isz, count, restart); if (m > max_index) max_index = m; }
             }
@@ -5763,11 +5908,12 @@ static void draw_(CmdRec *r, bool indexed) {
             VkDeviceSize doff;
             bool gw = v.addr && v.size && gpuw_overlaps(v.addr, v.size) && !ENV("LARECOMP_VCACHE_IGNORE_GPUW");
             g_vcache_gpuw += gw;
+            if (gw && gmem_bridge_test()) gmem_bridge_for(v.addr, v.size);
             if (ENV("LARECOMP_LOG_VSTREAM") && g_gpuprof_frame)  // (research: the stream ranges of a profiled frame)
                 LOG("[vstream] %llx +%llu stride %u div %u gpuw %d max_index %u inst %u\n", (unsigned long long)v.addr, (unsigned long long)v.size,
                     (unsigned)kp->stride[s], (unsigned)kp->divisor[s], gw, max_index, inst);
-            if (v.addr && v.size && ((!gw && vcache_get(v.addr, v.size, &dbuf, &doff)) ||
-                                     vtx_direct(v.addr, v.size, &dbuf, &doff))) {
+            if (v.addr && v.size && ((!gw && vcache_get(v.addr, v.size, &dbuf, &doff)) || vtx_direct(v.addr, v.size, &dbuf, &doff) ||
+                                     (gw && gmem_bridge_for(v.addr, v.size) && vtx_direct(v.addr, v.size, &dbuf, &doff)))) {
                 dc_bind_vb(cb, (uint32_t)s, dbuf, doff);
                 continue;
             }
@@ -5785,6 +5931,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (v.size && need > v.size) need = v.size;
             if (!v.addr) { static const uint8_t zero[256]; sp = vk_transient_copy(zero, 256, 16); }
             else {
+                if (gw) gpuw_stale_note(1, v.addr, v.size);
                 sp = vertex_copy(v.addr, need ? need : 16, v.size, kp->divisor[s] == 0);
                 if (ENV("LARECOMP_LOG_VCOPY") && g_gpuprof_frame)  // (research: what a profiled frame copies, per stream)
                     LOG("[vcopy] vs %llx stream %d addr %llx need %llu of bound %llu stride %llu %s max_index %u base_vertex %d base_inst %u inst %u\n",
@@ -5842,7 +5989,9 @@ static void draw_(CmdRec *r, bool indexed) {
         for (int b = 0; b < 4 && pr->vkey.xfb_count[b]; b++) {
             uint64_t a = st.xfb_addr[b], n = st.xfb_size[b];
             if (gmem_table_backed()) {  // (the chunk table: within one imported chunk)
-                if ((a & 3) || !gmem_table_range(a, n, &bufs[nb], &offs[nb])) { xfb_on = false; break; }
+                if (gmem_bridge_test()) gmem_bridge_for(a, n);
+                if ((a & 3) || (!gmem_table_range(a, n, &bufs[nb], &offs[nb]) &&  // (across a chunk boundary: its bridge)
+                                !(gmem_bridge_for(a, n) && gmem_table_range(a, n, &bufs[nb], &offs[nb])))) { xfb_on = false; break; }
                 sizes[nb] = n; nb++;
                 continue;
             }
@@ -5861,6 +6010,7 @@ static void draw_(CmdRec *r, bool indexed) {
             sizes[nb] = n; nb++;
         }
         static int logged;
+        if (!xfb_on) gpuw_stale_note(0, st.xfb_addr[0], st.xfb_size[0]);
         if (!xfb_on && logged++ < 10) LOG("[xfb] capture skipped: buffer %llx (%llu bytes) outside the imported heap\n", (unsigned long long)st.xfb_addr[0], (unsigned long long)st.xfb_size[0]);
         if (xfb_on) {
             g_vk.bind_xfb(cb, 0, nb, bufs, offs, sizes);
