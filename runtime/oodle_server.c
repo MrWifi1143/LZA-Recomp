@@ -295,3 +295,97 @@ void oodle_server_install(const char *exefs) {
     if (!nn_main) { fprintf(stderr, "[oodle] nnMain not found\n"); reply(0, NULL); _exit(2); }
     hle_override(nn_main, serve, "<oodle_server>");
 }
+
+// ---- One file of Z-A's data.trpfs, read while the game runs (2026-12-06: teams' shared missions need the mission list's
+// words in the player's own game - hle/za_missions.c). Path -> FNV-1a 64 -> data.trpfd's file table (field 0 hashes,
+// field 2 infos {0 pack index}) -> the pack (field 1 names; data.trpfs's table: name hash -> offset) -> its entry (TRPAK:
+// sorted hashes, entries {1 compression, 3 size, 4 bytes}) -> decoded with the game's own Oodle. On the game's thread
+// (c: guest_call); packs over 96 MB aren't read. malloc'd result (caller frees); NULL: not found / failed.
+extern const char *g_romfs_dir;
+uint8_t *trinity_read_file(Cpu *c, const char *path, size_t *out_n) {
+    static uint8_t *fd, *tab, *dec_mem;
+    static long fdn;
+    static uint64_t toff;
+    static Src ss;
+    static int state;  // (0 not opened, 1 ok, 2 failed)
+    if (!state) {
+        state = 2;
+        if (!g_fn) {
+            uint8_t id[8] = {0};
+            char mp[1100];
+            snprintf(mp, sizeof mp, "%s/../exefs/main", g_romfs_dir ? g_romfs_dir : "extracted/romfs");
+            FILE *f = fopen(mp, "rb");
+            if (f) {
+                if (fseek(f, 0x40, SEEK_SET) || fread(id, 1, 8, f) != 8) memset(id, 0, 8);
+                fclose(f);
+            }
+            for (size_t i = 0; i < sizeof k_builds / sizeof *k_builds; i++)
+                if (!memcmp(id, k_builds[i].id, 8)) g_fn = k_builds[i].fn;
+        }
+        g_extract_romfs = g_romfs_dir ? g_romfs_dir : "extracted/romfs";
+        Src sd;
+        if (g_fn && src_open(&sd, "arc/data.trpfd") && src_open(&ss, "arc/data.trpfs")) {
+            fdn = (long)sd.size;
+            fd = fdn > 0 ? src_read(&sd, 0, (uint64_t)fdn) : NULL;
+            uint8_t *head = src_read(&ss, 0, 16);
+            if (fd && head && !memcmp(head, "ONEPACK", 7)) {
+                memcpy(&toff, head + 8, 8);
+                tab = toff < ss.size ? src_read(&ss, toff, ss.size - toff) : NULL;
+                dec_mem = calloc(1, 0x80000);
+                if (tab && dec_mem) state = 1;
+            }
+            free(head);
+        }
+        if (state != 1) fprintf(stderr, "[trinity] can't read data.trpfs here (no decoder or no files)\n");
+    }
+    if (state != 1) return NULL;
+    uint64_t h = fnv64(path, strlen(path));
+    FbBuf d = {fd, (size_t)fdn};
+    size_t root = fb_root(d);
+    uint32_t nh, nn, ni;
+    size_t hs = fb_vec(d, root, 0, &nh), names = fb_vec(d, root, 1, &nn), infos = fb_vec(d, root, 2, &ni);
+    int64_t pack = -1;
+    for (uint32_t i = 0; i < nh && i < ni && pack < 0; i++)
+        if (fb64(d, hs + 8 * (size_t)i) == h) {
+            size_t e = fb_deref(d, infos + 4 * (size_t)i), f0 = fb_field(d, e, 0);
+            pack = f0 ? (int64_t)fb64(d, f0) : 0;
+        }
+    if (pack < 0 || (uint64_t)pack >= nn) return NULL;
+    size_t s = fb_deref(d, names + 4 * (size_t)pack);
+    uint32_t len = fb32(d, s);
+    if (!s || s + 4 + len > d.n) return NULL;
+    uint64_t ph = fnv64((const char *)fd + s + 4, len);
+    FbBuf t = {tab, (size_t)(ss.size - toff)};
+    uint32_t th_n, to_n;
+    size_t th = fb_vec(t, fb_root(t), 0, &th_n), to = fb_vec(t, fb_root(t), 1, &to_n);
+    uint64_t off = 0, end = toff;
+    bool found = false;
+    for (uint32_t i = 0; i < th_n && i < to_n; i++)
+        if (fb64(t, th + 8 * (size_t)i) == ph) off = fb64(t, to + 8 * (size_t)i), found = true;
+    if (!found) return NULL;
+    for (uint32_t i = 0; i < to_n; i++) { uint64_t o = fb64(t, to + 8 * (size_t)i); if (o > off && o < end) end = o; }
+    if (end - off > (96u << 20)) return NULL;
+    uint8_t *pk = src_read(&ss, off, end - off);
+    if (!pk) return NULL;
+    FbBuf p = {pk, (size_t)(end - off)};
+    size_t pr = fb_root(p);
+    uint32_t nph, npf;
+    size_t phv = fb_vec(p, pr, 0, &nph), pf = fb_vec(p, pr, 1, &npf);
+    uint8_t *out = NULL;
+    for (uint32_t i = 0; i < nph && i < npf && !out; i++) {
+        if (fb64(p, phv + 8 * (size_t)i) != h) continue;
+        size_t e = fb_deref(p, pf + 4 * (size_t)i), co = fb_field(p, e, 1), so = fb_field(p, e, 3);
+        uint32_t dn;
+        size_t dd = fb_vec(p, e, 4, &dn);
+        if (!e || dd + dn > p.n) break;
+        int8_t comp = co ? (int8_t)pk[co] : -1;
+        uint64_t raw = so ? fb64(p, so) : dn;
+        int64_t r = -1;
+        if (comp == -1) out = malloc(dn ? dn : 1), memcpy(out, pk + dd, dn), r = dn;
+        else if (comp >= 3 && comp <= 7 && raw < (64u << 20) && (out = malloc(raw ? raw : 1))) r = oodle_decode(c, dec_mem, pk + dd, dn, out, raw);
+        if (r <= 0) { free(out); out = NULL; }
+        else *out_n = (size_t)r;
+    }
+    free(pk);
+    return out;
+}

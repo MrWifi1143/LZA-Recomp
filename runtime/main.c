@@ -325,6 +325,8 @@ int main(int argc, char **argv) {
     {
         extern void plugins_load(void);
         plugins_load();  // (runtime/plugin.h: before the Vulkan backend, whose instance / device they may extend)
+        extern void team_start(void);
+        team_start();  // (teams on an online server: hle/team.c - nothing without the relay plugin's server)
     }
     { extern void discord_start(void); discord_start(); }  // (runtime/discord.c: Discord Rich Presence, if Discord runs)
     // (a RomFS image whose tables don't find the game's own files - a base game dump the update wasn't made for: the

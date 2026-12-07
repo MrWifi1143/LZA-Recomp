@@ -55,6 +55,22 @@ HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swk
         char code[16];
         if (!initial[0] && discord_link_code_prefill(code, sizeof code, max_len)) snprintf(initial, sizeof initial, "%s", code);
     }
+    {   // in a team on an online server: its Link Code (only teammates meet in its lobby), or a hosting teammate's Private
+        // Battle passcode, filled in - OK and the teammates meet, no codes typed (contrib/steamrelay larecomp_team_*)
+        extern void *plugins_symbol(const char *name);
+        int (*code8)(char *) = (int (*)(char *))plugins_symbol("larecomp_team_link_code");
+        int (*pass4)(char *) = (int (*)(char *))plugins_symbol("larecomp_team_passcode");
+        char tc[16];
+        if (!initial[0] && max_len == 8 && code8 && code8(tc)) {
+            snprintf(initial, sizeof initial, "%s", tc);
+            snprintf(header, sizeof header, "Your team's Link Code is filled in: OK to meet your team");
+            LOG("[team] the team's Link Code filled in\n");
+        } else if (!initial[0] && max_len == 4 && pass4 && pass4(tc)) {
+            snprintf(initial, sizeof initial, "%s", tc);
+            snprintf(header, sizeof header, "Your teammate's room is filled in: OK to join it");
+            LOG("[team] a teammate's room passcode filled in\n");
+        }
+    }
     int ok = menu_keyboard_run(initial, max_len, header[0] ? header : guide[0] ? guide : sub, text, sizeof text);
     if (ok) discord_link_code_entered(text, max_len);  // (a Link Code typed here goes in this copy's invites)
     bool link_code = max_len == 8 && strlen(text) == 8 && strspn(text, "0123456789") == 8;

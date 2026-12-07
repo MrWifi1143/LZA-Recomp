@@ -70,6 +70,7 @@ static __attribute__((unused)) void nonblocking(sock_t s) { u_long on = 1; ioctl
 #include <netdb.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -103,7 +104,8 @@ static __attribute__((unused)) const char *relay_key(void) {
 #endif
 #else
 #include "../../runtime/plugin.h"
-#include "../../runtime/acct_proto.h"  // (the play ticket's MAC in the hello)
+#include "../../runtime/acct_proto.h"
+#include "../../runtime/team.h"  // (TeamView)  // (the play ticket's MAC in the hello)
 
 static const LarecompPluginApi *A;
 #define LOG(...) A->log(__VA_ARGS__)
@@ -713,6 +715,256 @@ static void srv_hello(void) {
     srv_send(w, sizeof w);
 }
 
+// ---- What the server is (lzaserver 'I', 2026-12-06): its owner's choice - mode 0 link (Link Play by Link Code), 1 world
+// (everyone sees everyone in the field; the time of day follows the server) - its flags (1 accounts required, 2 accounts,
+// 4 sign-ups open, 8 teams), the world's time of day (game seconds, 0xffffffff none) and its name. The game follows the
+// mode (runtime: hle/warp.c / hle/pla_world.c shared world, hle/world_time.c). The last mode heard is kept per server in
+// online/server_mode.txt, so a game that starts while the server is slow to answer still knows.
+static pthread_mutex_t g_info_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_info_have;            // (1 heard from the server this run, 2 only the kept one)
+static int g_info_mode = -1;
+static unsigned g_info_flags;
+static uint32_t g_info_time = 0xffffffffu;
+static uint64_t g_info_time_at;    // (ms: when that time came)
+static char g_info_name[48];
+static void info_file(char *out, size_t n) {
+    snprintf(out, n, "%s/online/server_mode.txt", A && A->abi >= 4 && A->data_root ? A->data_root() : ".");
+}
+static void info_load(void) {  // (at start: the mode last heard from this server)
+    char p[1100], host[300];
+    int mode;
+    info_file(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    char want[300];
+    snprintf(want, sizeof want, "%s:%u", g_srv_host, g_srv_port);
+    while (fscanf(f, "%299s %d", host, &mode) == 2)
+        if (!strcmp(host, want) && (mode == 0 || mode == 1)) g_info_mode = mode, g_info_have = 2;
+    fclose(f);
+}
+static void info_save(int mode) {
+    char p[1100], d[1100];
+    snprintf(d, sizeof d, "%s/online", A && A->abi >= 4 && A->data_root ? A->data_root() : ".");
+#ifdef _WIN32
+    CreateDirectoryA(d, NULL);
+#else
+    mkdir(d, 0700);
+#endif
+    info_file(p, sizeof p);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%s:%u %d\n", g_srv_host, g_srv_port, mode);
+    fclose(f);
+}
+static void info_heard(const uint8_t *m, int n) {
+    if (n < 14 || m[1] != 1 || m[2] > 1) return;
+    uint32_t t;
+    memcpy(&t, m + 9, 4);
+    size_t nl = m[13];
+    if (14 + nl > (size_t)n || nl >= sizeof g_info_name) nl = 0;
+    pthread_mutex_lock(&g_info_lock);
+    int was = g_info_mode, had = g_info_have;
+    g_info_mode = m[2], g_info_flags = m[3], g_info_time = t, g_info_time_at = now_ms(), g_info_have = 1;
+    memcpy(g_info_name, m + 14, nl), g_info_name[nl] = 0;
+    for (size_t i = 0; i < nl; i++)
+        if ((unsigned char)g_info_name[i] < 0x20) g_info_name[i] = ' ';  // (a name for the screen: no control characters)
+    pthread_mutex_unlock(&g_info_lock);
+    if (was != m[2] || had != 1) {
+        LOG("[steamrelay] online server: a %s server (%s%s)\n", m[2] ? "WORLD" : "LINK",
+            m[2] ? "everyone sees everyone in the field, the time of day is the server's" : "Link Trades / Private Battles by code",
+            m[3] & 8 ? "; teams" : "");
+        if (was != m[2]) info_save(m[2]);
+    }
+}
+// The server's mode for the runtime: 1 known (out: mode 0 link / 1 world, flags, the world's time of day now - game
+// seconds, 0xffffffff none - and its name); 2 only the mode last heard from it (an earlier run); 0 not known. wait_ms:
+// up to that long for its first answer (the shared world's start at boot).
+int larecomp_server_info(int *mode, unsigned *flags, uint32_t *tod, char *name, size_t n, int wait_ms) {
+    if (g_srv == NO_SOCK) return 0;
+    for (uint64_t t0 = now_ms(); g_info_have != 1 && wait_ms > 0 && now_ms() - t0 < (uint64_t)wait_ms;) nap_ms(20);
+    pthread_mutex_lock(&g_info_lock);
+    int have = g_info_have;
+    if (mode) *mode = g_info_mode;
+    if (flags) *flags = g_info_flags;
+    if (tod) {  // (the time it said, moved on by the time since: 20 game seconds a second - lzaserver GAME_SECONDS_PER_SECOND)
+        uint32_t t = g_info_time;
+        if (t != 0xffffffffu && have == 1) t = (uint32_t)((t + (now_ms() - g_info_time_at) * 20 / 1000) % 86400u);
+        *tod = have == 1 ? t : 0xffffffffu;
+    }
+    if (name && n) snprintf(name, n, "%s", g_info_name);
+    pthread_mutex_unlock(&g_info_lock);
+    return have;
+}
+
+// ---- Teams (lzaserver 'T', 2026-12-06): up to 4 players of the same game, made / joined with a 6-letter code. Teammates
+// meet in their team's own lobby (a Link Code box is filled with the team's code: larecomp_team_link_code), a hosting
+// teammate's Private Battle passcode fills the passcode box, and the runtime shares missions over the team channel
+// (hle/team.c: larecomp_team_send / _recv). The team is kept in online/team.txt (per server) and joined again at the next
+// start while it still exists.
+static pthread_mutex_t g_team_lock = PTHREAD_MUTEX_INITIALIZER;
+static TeamView g_teamv;
+static volatile int g_team_err;           // (the server's last 'T' 'E': 1 no such team, 2 full, 3 off, 4 another game's)
+static char g_team_want[7];               // (the team to join again once the server answers: online/team.txt)
+static volatile uint64_t g_team_heard;     // (ms: the last list)
+static struct { uint64_t from; uint8_t n, p[200]; } g_tq[16];
+static int g_tq_head, g_tq_tail;
+static char g_team_pass[5];               // (a hosting teammate's Private Battle passcode, and when it was said)
+static uint64_t g_team_pass_at;
+static void team_file(char *out, size_t n) {
+    snprintf(out, n, "%s/online/team.txt", A && A->abi >= 4 && A->data_root ? A->data_root() : ".");
+}
+static void team_keep(const char *code) {  // (code "": none)
+    char p[1100];
+    team_file(p, sizeof p);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    if (code[0]) fprintf(f, "%s:%u %s\n", g_srv_host, g_srv_port, code);
+    fclose(f);
+}
+static void team_load(void) {
+    char p[1100], host[300], code[16], want[300];
+    team_file(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    snprintf(want, sizeof want, "%s:%u", g_srv_host, g_srv_port);
+    if (fscanf(f, "%299s %15s", host, code) == 2 && !strcmp(host, want) && strlen(code) == 6) memcpy(g_team_want, code, 7);
+    fclose(f);
+}
+static void team_op(uint8_t op, const void *arg, size_t an) {
+    uint8_t b[10 + 200];
+    if (an > 200) return;
+    b[0] = 'T';
+    memcpy(b + 1, &g_srv_id, 8), b[9] = op;
+    if (an) memcpy(b + 10, arg, an);
+    srv_send(b, 10 + an);
+}
+static void team_heard(const uint8_t *m, int n) {  // ('T' ...)
+    if (n < 3) return;
+    if (m[1] == 'E') {
+        g_team_err = m[2];
+        if (g_team_want[0]) LOG("[steamrelay] team: the team kept from last time is gone (%d)\n", m[2]), g_team_want[0] = 0, team_keep("");
+        return;
+    }
+    if (m[1] == 'D' && n >= 11) {
+        uint64_t from;
+        memcpy(&from, m + 2, 8);
+        if (m[10] == 'P' && n >= 15) {  // (a teammate hosts a Private Battle room: its passcode)
+            pthread_mutex_lock(&g_team_lock);
+            memcpy(g_team_pass, m + 11, 4), g_team_pass[4] = 0, g_team_pass_at = now_ms();
+            pthread_mutex_unlock(&g_team_lock);
+            return;
+        }
+        pthread_mutex_lock(&g_team_lock);
+        int nt = (g_tq_tail + 1) % 16;
+        if (nt == g_tq_head) g_tq_head = (g_tq_head + 1) % 16;
+        g_tq[g_tq_tail].from = from, g_tq[g_tq_tail].n = (uint8_t)(n - 10 > 200 ? 200 : n - 10);
+        memcpy(g_tq[g_tq_tail].p, m + 10, g_tq[g_tq_tail].n);
+        g_tq_tail = nt;
+        pthread_mutex_unlock(&g_team_lock);
+        return;
+    }
+    if (m[1] != 'R' || n < 9) return;
+    TeamView v;
+    memset(&v, 0, sizeof v);
+    memcpy(v.code, m + 2, 6);
+    int cnt = m[8], k = 9;
+    for (int i = 0; i < cnt && i < 4 && k + 10 <= n; i++) {
+        memcpy(&v.id[i], m + k, 8);
+        v.lead[i] = m[k + 8];
+        int nl = m[k + 9];
+        if (k + 10 + nl > n) break;
+        snprintf(v.name[i], sizeof v.name[i], "%.*s", nl < 31 ? nl : 31, (const char *)m + k + 10);
+        k += 10 + nl, v.n = i + 1;
+    }
+    if (!v.n) v.code[0] = 0;
+    pthread_mutex_lock(&g_team_lock);
+    bool changed = strcmp(v.code, g_teamv.code) || v.n != g_teamv.n;
+    g_teamv = v;
+    pthread_mutex_unlock(&g_team_lock);
+    g_team_heard = now_ms();
+    if (changed) {
+        LOG("[steamrelay] team: %s%s (%d players)\n", v.n ? "in team " : "in no team", v.code, v.n);
+        team_keep(v.code);
+        g_team_want[0] = 0;
+        if (!v.n && g_srv_code[0] == 'T') g_srv_code[0] = 0;  // (out of its lobby too)
+    }
+}
+// The team as the server last said (0 in none); out may be NULL
+int larecomp_team_get(TeamView *out) {
+    pthread_mutex_lock(&g_team_lock);
+    int n = g_teamv.n;
+    if (out) *out = g_teamv;
+    pthread_mutex_unlock(&g_team_lock);
+    return n;
+}
+// 'C' make a team, 'J' join one (arg: its 6-letter code), 'Q' leave, 'L' hand the lead over (arg: the teammate's id as
+// 16 hex digits). 1 sent, 0 no server / bad argument. The answer is the team list (larecomp_team_get) or an error
+// (larecomp_team_error).
+int larecomp_team_cmd(int op, const char *arg) {
+    if (g_srv == NO_SOCK) return 0;
+    g_team_err = 0;
+    if (op == 'C' || op == 'Q') team_op((uint8_t)op, NULL, 0);
+    else if (op == 'J' && arg && strlen(arg) == 6) team_op('J', arg, 6);
+    else if (op == 'L' && arg) {
+        uint64_t id = strtoull(arg, NULL, 16);
+        team_op('L', &id, 8);
+    } else return 0;
+    return 1;
+}
+int larecomp_team_error(void) { int e = g_team_err; g_team_err = 0; return e; }
+uint64_t larecomp_team_self(void) { return g_srv_id; }
+void larecomp_team_send(const void *p, size_t n) {  // (to the teammates; up to 200 bytes; its first byte a kind, not 'P')
+    if (g_srv == NO_SOCK || !g_teamv.n || !n || n > 200) return;
+    team_op('D', p, n);
+}
+int larecomp_team_recv(uint64_t *from, void *p, size_t cap) {  // (the oldest waiting: its length, 0 none)
+    int n = 0;
+    pthread_mutex_lock(&g_team_lock);
+    if (g_tq_head != g_tq_tail) {
+        *from = g_tq[g_tq_head].from;
+        n = g_tq[g_tq_head].n < cap ? g_tq[g_tq_head].n : (int)cap;
+        memcpy(p, g_tq[g_tq_head].p, (size_t)n);
+        g_tq_head = (g_tq_head + 1) % 16;
+    }
+    pthread_mutex_unlock(&g_team_lock);
+    return n;
+}
+// The Link Code a teammate's game fills in for the team (8 digits from the team's code): 1 in a team (out: 9 bytes)
+int larecomp_team_link_code(char *out) {
+    char code[7];
+    pthread_mutex_lock(&g_team_lock);
+    int n = g_teamv.n;
+    memcpy(code, g_teamv.code, 7);
+    pthread_mutex_unlock(&g_team_lock);
+    if (!n || !code[0]) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; code[i]; i++) h = (h ^ (uint8_t)code[i]) * 1099511628211ull;
+    snprintf(out, 9, "%08u", (unsigned)(h % 90000000u + 10000000u));
+    return 1;
+}
+// A hosting teammate's Private Battle passcode (said within the last 2 minutes): 1 (out: 5 bytes)
+int larecomp_team_passcode(char *out) {
+    pthread_mutex_lock(&g_team_lock);
+    int ok = g_teamv.n && g_team_pass[0] && now_ms() - g_team_pass_at < 120000;
+    if (ok) memcpy(out, g_team_pass, 5);
+    pthread_mutex_unlock(&g_team_lock);
+    return ok;
+}
+static char g_my_pass[5];  // (our own room's passcode while we host one: said to the teammates every 5 s)
+static uint64_t g_my_pass_said;
+static void team_tick(uint64_t t) {  // (the pump, every pass)
+    if (g_team_want[0] && g_srv_heard && g_info_have == 1 && (g_srv_auth == 1 || !(g_info_flags & 1))) {
+        static uint64_t asked;
+        if (t - asked > 3000) asked = t, team_op('J', g_team_want, 6);
+    }
+    if (g_my_pass[0] && g_srv_hosting && g_teamv.n > 1 && t - g_my_pass_said > 5000) {
+        uint8_t b[5] = {'P'};
+        memcpy(b + 1, g_my_pass, 4);
+        g_my_pass_said = t;
+        team_op('D', b, 5);
+    }
+}
+
 // ---- the helper (plugins/steamrelay-helper[.exe]): started with pipes for its stdin / stdout, its stderr the game's log
 #ifdef _WIN32
 static HANDLE g_to_helper = INVALID_HANDLE_VALUE, g_from_helper = INVALID_HANDLE_VALUE, g_helper_proc;
@@ -976,6 +1228,7 @@ static void *pump(void *arg) {
             if (t - last_hello >= 2000 || (lobby_wait_on() && g_lobby_at && t - g_lobby_at < 1100 && t - last_hello >= 300))  //  hello at once;
                 last_hello = t, srv_hello();                                                                 //  a new lobby: 4x)
             dup_send_due(t);
+            team_tick(t);
             struct sockaddr_storage a;
             socklen_t al = sizeof a;
             int n;
@@ -1000,6 +1253,10 @@ static void *pump(void *arg) {
                     if (st != was) LOG("[steamrelay] online server: %s\n", st == 1 ? "signed in - online play on"
                                                                       : st == 2 ? "it needs an account - no play ticket (yet): signed in on it? (launcher > Options > Online)"
                                                                                 : "it doesn't know our play ticket (expired / restarted) - asking for a new one");
+                } else if (m[0] == 'I') {
+                    info_heard(m, n);
+                } else if (m[0] == 'T') {
+                    team_heard(m, n);
                 } else if (m[0] == 'X' && n >= 9 && n <= 9 + 96) {
                     pthread_mutex_lock(&g_wq_lock);
                     int nt = (g_wq_tail + 1) % 64;
@@ -1110,6 +1367,16 @@ int larecomp_relay_join(const char *secret) {
 // A Link Code entered (runtime/hle/swkbd.c, 8 digits): with an online server, this copy's lobby there
 void larecomp_relay_code(const char *code) {
     if (g_srv == NO_SOCK || !code || strlen(code) != 8 || strspn(code, "0123456789") != 8) return;
+    char tc[9];
+    if (larecomp_team_link_code(tc) && !strcmp(tc, code)) {  // (the team's code: its own lobby, teammates only)
+        pthread_mutex_lock(&g_team_lock);
+        snprintf(g_srv_code, sizeof g_srv_code, "T%.6s#", g_teamv.code);
+        pthread_mutex_unlock(&g_team_lock);
+        g_lobby_m_at = 0, g_lobby_at = now_ms();
+        srv_hello();
+        LOG("[steamrelay] online server: in the team's lobby\n");
+        return;
+    }
     memcpy(g_srv_code, code, 9);
     g_lobby_m_at = 0, g_lobby_at = now_ms();
     srv_hello();
@@ -1124,6 +1391,7 @@ void larecomp_relay_room(const char *pass) {
     if (g_srv == NO_SOCK || !pass || strlen(pass) != 4 || strspn(pass, "0123456789") != 4) return;
     char c[9];
     snprintf(c, sizeof c, "B000%s", pass);
+    memcpy(g_my_pass, pass, 5), g_my_pass_said = 0;  // (a teammate's game fills it in: team_tick, while we host)
     if (!strcmp(c, g_srv_code)) return;
     memcpy(g_srv_code, c, 9);
     g_lobby_m_at = 0, g_lobby_at = now_ms();
@@ -1164,8 +1432,9 @@ int larecomp_server_auth(void) {
     return g_srv_auth_at && now_ms() - g_srv_auth_at < 8000 ? g_srv_auth : 0;
 }
 
-// The shared world (runtime/hle/warp.c): 1 when an online server is in use (the world needs one)
-int larecomp_world_available(void) { return g_srv != NO_SOCK; }
+// The shared world (runtime/hle/warp.c, hle/pla_world.c): 1 when the online server in use is a WORLD server (its 'I';
+// 2026-12-06 - before, any server, and the player's setting decided)
+int larecomp_world_available(void) { return g_srv != NO_SOCK && g_info_have == 1 && g_info_mode == 1; }
 void larecomp_world_enable(int on) {
     if (g_srv == NO_SOCK || g_world_on == !!on) return;
     g_world_on = !!on;
@@ -1274,6 +1543,8 @@ int larecomp_plugin_init(const LarecompPluginApi *api, LarecompPluginHooks *hook
         g_me = g_srv_id;
         g_srv_game = api->title_id && api->title_id() == 0x01001F5010DFA000ull ? 1 : 2;
         g_srv_since = now_ms();
+        info_load();
+        team_load();
         srv_hello();
         g_resolver_on = !pthread_create(&g_resolver, NULL, resolver, NULL);
         LOG("[steamrelay] online play through an online server (players with the same Link Code meet there; the address "

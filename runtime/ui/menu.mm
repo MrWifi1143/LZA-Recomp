@@ -24,6 +24,7 @@ extern "C" {
 #include "menu.h"
 #include "../paths.h"
 #include "../bubble.h"
+#include "../team.h"
 #include "../update.h"
 void input_reset(void);
 bool input_finger_cursor(float *x, float *y, bool *down);  // runtime/hle/input.c
@@ -429,6 +430,97 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, const char *t
     return ok;
 }
 
+// The Team panel (from "Leave the game?" > Team, on an online server with teams - runtime/team.h, hle/team.c): make a
+// team, join one with its code (the name entry's keyboard / on-screen keyboard), see who is in it, hand the lead over,
+// leave. In a team the leader's mission is shared (the HUD's SHARING line) and Link Codes / passcodes are filled in.
+extern "C" int menu_text_prompt(const char *title, const char *text, int max_chars);
+extern "C" int menu_text_prompt_poll(char *out, int cap);
+static bool g_team_view;
+static int g_team_kbd;  // (1: the code being typed)
+static void team_draw(ImGuiIO &io, float scale) {
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 110));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::Begin("##team", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                     ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PushFont(g_menu_font);
+    float bw = 260 * scale;
+    TeamView tv;
+    uint64_t self = 0;
+    int n = team_ui_get(&tv, &self);
+    static bool focus;
+    if (!focus) { ImGui::SetKeyboardFocusHere(); focus = true; }
+    bool back = false;
+    if (n <= 0) {
+        ImGui::TextUnformatted("Team");
+        ImGui::TextDisabled("%s", "Up to 4 players: trade and battle without typing codes, and the leader's mission is shared.");
+        ImGui::Spacing();
+        if (ImGui::Button("Make a team", ImVec2(bw, 0))) team_ui_make();
+        ImGui::SameLine();
+        if (ImGui::Button("Join a team...", ImVec2(bw, 0))) {
+            if (menu_text_prompt("Your teammate's team code (6 letters)", "", 6)) g_team_kbd = 1;
+        }
+    } else {
+        bool lead = false;
+        for (int i = 0; i < n && i < 4; i++) lead |= tv.id[i] == self && tv.lead[i];
+        ImGui::Text("Team %s", tv.code);
+        ImGui::TextDisabled("%s", "Teammates join with this code (Team > Join a team).");
+        ImGui::Spacing();
+        for (int i = 0; i < n && i < 4; i++) {
+            ImGui::PushID(i);
+            ImGui::Text("%s%s%s", tv.name[i], tv.lead[i] ? "  (leader)" : "", tv.id[i] == self ? "  - you" : "");
+            if (lead && tv.id[i] != self) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Make leader")) team_ui_lead(tv.id[i]);
+            }
+            ImGui::PopID();
+        }
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", lead ? "You lead: your mission is shared with the team." :
+                                          "The leader's mission is shared: help out for its rewards; if you're at the same\n"
+                                          "step of the same mission, yours moves on too (catch / defeat / collect / reach).");
+        if (ImGui::Button("Leave the team", ImVec2(bw, 0))) team_ui_leave();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Back", ImVec2(n > 0 ? bw : 2 * bw + ImGui::GetStyle().ItemSpacing.x, 0))) back = true;
+    if (g_team_kbd) {  // (the code typed)
+        char code[64];
+        int r = menu_text_prompt_poll(code, sizeof code);
+        if (r != 0) {
+            g_team_kbd = 0;
+            if (r == 1) team_ui_join(code);
+        }
+    }
+    const char *e = team_ui_error();
+    static char err[160];
+    static uint64_t err_until;
+    if (e[0]) snprintf(err, sizeof err, "%s", e), err_until = SDL_GetTicks() + 5000;
+    if (SDL_GetTicks() < err_until) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", err);
+    if (back || (!g_team_kbd && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))) {
+        g_team_view = false;
+        focus = false;
+    }
+    ImGui::PopFont();
+    ImGui::End();
+}
+
+// The leader's shared mission (hle/team.c team_hud): a line at the top left - "SHARING", whose mission and its
+// objective, and how it stands for us
+static void share_hud_draw(ImGuiIO &io, float scale) {
+    char title[160], text[220], own[120];
+    if (!team_hud(title, sizeof title, text, sizeof text, own, sizeof own)) return;
+    ImGui::SetNextWindowPos(ImVec2(16 * scale, 16 * scale), 0, ImVec2(0, 0));
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    ImGui::Begin("##share", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1), "SHARING");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(title);
+    ImGui::TextUnformatted(text);
+    ImGui::TextDisabled("%s", own);
+    ImGui::End();
+    (void)io;
+}
+
 // "Leave the game?" (Esc, F1, Minus+Plus): back to the game's title screen or to the launcher (the program starts
 // again: main.c rt_restart_process), or quit. "Keep playing" has the focus first (Enter / A by reflex keeps
 // playing); B / Esc keep playing too.
@@ -464,6 +556,10 @@ static void quit_draw(ImGuiIO &io, float scale) {
         SDL_Event q = {};
         q.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&q);
+    }
+    if (team_ui_available()) {  // (an online server with teams: hle/team.c)
+        ImGui::Spacing();
+        if (ImGui::Button("Team...", ImVec2(2 * bw + ImGui::GetStyle().ItemSpacing.x, 0))) g_team_view = true;
     }
     if (keep || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         set_open(false);
@@ -620,7 +716,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     float mx, my;
     bool mcur = !open && !kbd && input_mouse_cursor(&mx, &my);  // (our pointer: the held mouse in a game menu)
     bool notice = SDL_GetTicks() < g_notice_until.load(), bubbles = bubble_count() > 0, hud = hud_wanted();
-    if (!open && !kbd && !g_settings.show_fps && !finger && !notice && !bubbles && !hud && !mcur) {
+    char st[8], sx[8], so[8];
+    bool sharing = team_hud(st, sizeof st, sx, sizeof sx, so, sizeof so) != 0;  // (the leader's mission: hle/team.c)
+    if (!open && !kbd && !g_settings.show_fps && !finger && !notice && !bubbles && !hud && !mcur && !sharing) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -719,7 +817,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         shape(mid, 0, 0, accent);
         shape(in, 0, 0, fill);
     }
-    if (open) quit_draw(io, scale);
+    if (!open) g_team_view = false;
+    if (sharing) share_hud_draw(io, scale);
+    if (open && g_team_view) team_draw(io, scale);
+    else if (open) quit_draw(io, scale);
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);  // inside the window image's rendering

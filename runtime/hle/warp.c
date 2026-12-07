@@ -10,6 +10,7 @@
 // the level's people (checked in Lumiose: the first body seen was the player's, the warp put it at the Pokemon Center). Written once it has existed for two seconds and stood still for one
 // (the save's own position applied, the fade-in over), then for a few presents more; again (up to 3 times, within a
 // minute) when the game puts the player somewhere else at once - a save loaded after the title, where it was written.
+#include "../online.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -221,7 +222,61 @@ static int g_story = -1, g_story_all;
 
 // the mod API's game.work: a work by name, read or written in place in the work manager's maps (above: four unordered_maps
 // of {next, hash, key, i32 value +0x18} keyed by FNV-1a 64 of the name) - 0 when the manager isn't up or has no such work
+// ---- two values the game keeps outside its works, answered by game.work under names of their own (2026-11-22, the
+// quest library's money rewards and item steps; testout/quests/za-native2 - ported 2026-12-06 for teams' rewards, hle/team.c):
+// "money": the player's money. A static table of the save's values (0x20-byte descriptors {u32 id, u32, ptr, entry, ...}
+// in main's .bss) - the money's descriptor at MONEY_DESC, its +0x10 the heap entry {.., +8 u32 id, +0x10 the
+// descriptor, +0x18 the value}. Found by its value (the menu's 17,032 patched in halves, 534 candidates -> 1); the entry
+// is checked against its descriptor before use. Written in place the menu shows it and the save keeps it.
+// "item:<id>": how many of an item the bag holds. The bag's add (Commands.AddItem's native 0x7002950408 -> 0x700048963c
+// -> 0x700048994c) reads the item's entry with 0x70002bc8ec(id): the save component found by type in the components
+// vector at SAVE_COMPONENTS (+0x190 / +0x198 begin / end, +0x400 set once up) - the bag's, vtable BAG_VTABLE - holds
+// 16-byte entries from +0x40, one per item id, the count at +4. Written: that count (the game's own add caps it).
+#define MONEY_DESC 0x70047d76f0ull
+#define MONEY_MAX 9999999
+#define SAVE_COMPONENTS 0x700610a580ull
+#define BAG_VTABLE 0x7003d59a40ull
+#define ITEM_MAX_ID 3000
+static uint64_t money_addr(void) {
+    uint64_t e = 0, desc = 0;
+    uint32_t id = 0, eid = 0;
+    if (!heap_read(MONEY_DESC, &id, 4) || !heap_read(MONEY_DESC + 0x10, &e, 8) || !e || !heap_read(e + 8, &eid, 4) ||
+        !heap_read(e + 0x10, &desc, 8) || eid != id || desc != MONEY_DESC) return 0;
+    return e + 0x18;
+}
+static uint64_t bag_entry(int item) {
+    if (item <= 0 || item >= ITEM_MAX_ID) return 0;
+    uint32_t up = 0;
+    uint64_t b = 0, end = 0;
+    if (!heap_read(SAVE_COMPONENTS + 0x400, &up, 4) || !up || !heap_read(SAVE_COMPONENTS + 0x190, &b, 8) ||
+        !heap_read(SAVE_COMPONENTS + 0x198, &end, 8) || end < b || end - b > 8 * 256) return 0;
+    for (; b < end; b += 8) {
+        uint64_t o = 0, vt = 0;
+        if (heap_read(b, &o, 8) && o && heap_read(o, &vt, 8) && vt == BAG_VTABLE) return o + 0x40 + 16ull * (uint64_t)item;
+    }
+    return 0;
+}
+static int pseudo_work(const char *name, int set, int64_t value, int64_t *out) {  // (1 answered, 0 not there now, -1 not such a name)
+    uint64_t a;
+    int64_t lo = 0, hi;
+    if (!strcmp(name, "money")) a = money_addr(), hi = MONEY_MAX;
+    else if (!strncmp(name, "item:", 5)) a = bag_entry(atoi(name + 5)), a = a ? a + 4 : 0, hi = 999;
+    else return -1;
+    uint32_t v = 0;
+    if (!a || !heap_read(a, &v, 4)) return 0;
+    if (out) *out = v;
+    if (set) {
+        int64_t n = value < lo ? lo : value > hi ? hi : value;
+        *(volatile uint32_t *)(uintptr_t)a = (uint32_t)n;
+        LOG("[warp] script: %s = %lld (was %u)\n", name, (long long)n, v);
+    }
+    return 1;
+}
+
+// a work by name, read or written in place in the work manager's maps ("money", "item:<id>": pseudo_work above)
 int warp_work(const char *name, int set, int64_t value, int64_t *out) {
+    int pw = pseudo_work(name, set, value, out);
+    if (pw >= 0) return pw;
     uint64_t mgr = *(const uint64_t *)(uintptr_t)WORK_MANAGER_PTR, h = 0xcbf29ce484222645ull;
     if (mgr - 0x7000000000ull >= 0x617b000ull || !*(const volatile uint32_t *)(uintptr_t)(mgr + 0x200)) return 0;
     for (const char *q = name; *q; q++) h = (h ^ (uint8_t)*q) * 0x100000001b3ull;
@@ -298,8 +353,8 @@ __attribute__((constructor)) static void story_init(void) {
     LOG("[warp] story at phase %d%s\n", g_story, g_story_all ? " for everything" : " for the spawn conditions");
 }
 
-// ---- The shared world: other players walking around Lumiose (opt-in: larecomp.ini world_players = 1, the launcher's
-// Options > Online tab, with an online server - contrib/lzaserver, signed in - joined through the relay plugin; or LARECOMP_GHOST=<my port>,
+// ---- The shared world: other players walking around Lumiose (on a WORLD server - its owner picks, the game follows: runtime/online.c
+// - contrib/lzaserver, signed in - joined through the relay plugin; or LARECOMP_GHOST=<my port>,
 // <peer port>[,<peer host>] for two copies over UDP, a test). Each copy sends its player's position, speed and facing
 // ~20 times a second; the others show each player - the nearest few, world_choose - with a character of their own level
 // standing in: a townsperson the game makes for them where they are, in their outfit and look (world_own_npc, below; on
@@ -2234,12 +2289,14 @@ void ghost_init(void) {  // (the test transport: LARECOMP_GHOST=<my port>,<peer 
 #endif
 }
 
-// the online server's shared world, when the setting is on and the relay plugin has a server (checked once a second)
+// the online server's shared world, when the server is a WORLD server - its owner's choice, the game follows it
+// (runtime/online.c; 2026-12-06 - was the player's setting world_players) - checked once a second
 static void world_transport(uint64_t frame) {
     static uint64_t checked;
     if (g_udp_test() || frame - checked < 60) return;
     checked = frame;
-    if (g_settings.world_players) dress_hook_on();  // (our player's outfit: kept as its character is made)
+    int world_server = online_world_mode(0);
+    if (world_server) dress_hook_on();  // (our player's outfit: kept as its character is made)
     void *plugins_symbol(const char *name);
     if (!w_avail) {
         w_avail = (int (*)(void))plugins_symbol("larecomp_world_available");
@@ -2248,7 +2305,7 @@ static void world_transport(uint64_t frame) {
         w_recv = (int (*)(uint64_t *, void *, size_t))plugins_symbol("larecomp_world_recv");
         if (!w_avail || !w_enable || !w_send || !w_recv) { w_avail = NULL, w_send = NULL, w_recv = NULL; return; }
     }
-    int want = g_settings.world_players && w_avail();
+    int want = world_server && w_avail();
     if (want == g_world) return;
     w_enable(want);
     g_world = want;

@@ -1447,7 +1447,7 @@ extern "C" void launcher_lg_run(const char *root) {
         }
     };
     // The Online tab (Options > Online; the classic start screen's Online section): the online server, the account there,
-    // the save sync and the shared world. Playing needs no account; playing ON a server does (an lzaserver lets only
+    // the save sync and what the server is (link / world: its owner's choice). Playing needs no account; playing ON a server does (an lzaserver lets only
     // signed-in players in - contrib/lzaserver, runtime/acct.c). Nearby play and Steam friends (no server) need none.
     auto online_section = [&]() {
         static char acct_name[64], acct_pass[128];
@@ -1547,12 +1547,35 @@ extern "C" void launcher_lg_run(const char *root) {
             if (err && acct_ui_key_changed() && ImGui::SmallButton(T("Forget the server's key", "Esquecer a chave do servidor")))
                 acct_ui_start(ACCT_OP_FORGET_KEY, NULL, NULL);
         }
-        // -- the shared world
-        ImGui::SeparatorText(T("Shared world", "Mundo compartilhado"));
-        {
-            bool w = g_settings.world_players != 0;
-            if (ImGui::Checkbox(T("Show other players walking around (online server)", "Mostrar outros jogadores andando (servidor online)"), &w))
-                g_settings.world_players = w;
+        // -- what the server is: its owner picks link (Link Play by code) or world (everyone sees everyone, the server's
+        // time of day) - the game follows it, nothing to tick here (2026-12-06: was "Show other players walking around")
+        if (have_srv) {
+            AcctServerInfo si;
+            int ps = acct_server_probe(g_settings.online_server, &si);
+            ImGui::SeparatorText(T("This server", "Este servidor"));
+            if (ps == 2) {
+                if (si.name[0]) ImGui::TextUnformatted(si.name);
+                ImGui::PushStyleColor(ImGuiCol_Text, k_green);
+                ImGui::TextWrapped("%s", si.mode ? T("World server: everyone on it sees everyone in the field, and the time of day "
+                                                     "is the server's. Link Trades and battles by code work too.",
+                                                     "Servidor de mundo: todos nele se veem no campo, e a hora do dia é a do servidor. "
+                                                     "Trocas e batalhas por código também funcionam.")
+                                                   : T("Link server: Link Trades and Private Battles by Link Code.",
+                                                       "Servidor de conexão: Trocas e Batalhas Privadas por Código de Conexão."));
+                ImGui::PopStyleColor();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped(g_pt ? "%u de %u jogadores online - contas: %s - novas contas: %s - equipes: %s"
+                                        : "%u of %u players online - accounts: %s - new accounts: %s - teams: %s",
+                                   (unsigned)si.players, (unsigned)si.max_players,
+                                   si.flags & 1 ? T("needed to play", "necessárias para jogar") : si.flags & 2 ? T("optional (save sync)", "opcionais (sincronizar o save)") : T("none", "nenhuma"),
+                                   si.flags & 2 ? (si.flags & 4 ? T("open", "abertas") : T("closed (ask the owner)", "fechadas (peça ao dono)")) : "-",
+                                   si.flags & 8 ? T("on", "sim") : T("off", "não"));
+                ImGui::PopStyleColor();
+            } else if (ps == 1) ImGui::TextDisabled("%s", T("Asking the server...", "Perguntando ao servidor..."));
+            else ImGui::TextColored(k_yellow, "%s", T("No answer from the server: is it running, and its port open (UDP and TCP)? (An older "
+                                                      "server doesn't answer this question - Link Play still works there.)",
+                                                      "O servidor não respondeu: ele está rodando, com a porta aberta (UDP e TCP)? (Um "
+                                                      "servidor antigo não responde a isso - o Link Play ainda funciona nele.)"));
         }
         ImGui::Spacing();
         note(T("No account is needed to play: offline, the game uses the save on this PC as always. An account lives on one "

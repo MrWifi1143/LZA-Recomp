@@ -11,6 +11,7 @@
 // (AddItem(item, n), FObj_Set_Pos_Ang(name, x, y, z, yaw), FObj_Get_Pos(name), FObj_Set_Animation(name, n),
 // FObj_Move_To_PosXYZ_Navi(name, x, y, z, ...), S0D43FC7826F5A0FA(name, {x, y, z}, yaw, species, form, gender, ...) the
 // event Pokemon make, S38F7587912F54E9A(name) its removal) - docs/lua-api.md has the ones the mod API uses.
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -40,6 +41,7 @@ void *hle_alloc(uint64_t size);
 #define TIME_MGR_OF 0x7000404348ull
 #define TIME_HANDLE_FREE 0x700090dd70ull
 #define CLOCK_SET 0x7000313e60ull
+#define CLOCK_NOW 0x58  // (the clock's seconds of the day - measured 2026-12-06, LARECOMP_TIME_DUMP)
 
 #define NJOB 64
 #define CODE_MAX (256 * 1024)
@@ -62,6 +64,18 @@ static int pcall_hook(Cpu *c, uint64_t addr);
 static volatile int g_time_req;
 static float g_time_hour;
 static void time_run(Cpu *c);
+// Work on the game's thread for other runtime files (hle/za_missions.c: reading the game's files with its own Oodle):
+// fn(c, arg) once, in the next frame's call (regs saved around it). 1 queued, 0 busy (one at a time).
+static void (*volatile g_gt_fn)(Cpu *, void *);
+static void *g_gt_arg;
+static void hook_on(void);
+int za_gamethread(void (*fn)(Cpu *, void *), void *arg) {
+    if (g_gt_fn) return 0;
+    hook_on();
+    g_gt_arg = arg;
+    __atomic_store_n(&g_gt_fn, fn, __ATOMIC_RELEASE);
+    return 1;
+}
 static void hook_on(void) {
     static int done;
     if (done) return;
@@ -116,12 +130,18 @@ static int pcall_hook(Cpu *c, uint64_t addr) {
     (void)addr;
     if (c->x[30] != FRAME_PCALL_LR) return 0;
     g_state = c->x[0];
-    if (!g_queued && !g_time_req) return 0;
+    if (!g_queued && !g_time_req && !g_gt_fn) return 0;
     uint64_t t0 = plat_now_ns();
     uint64_t sx[32], snzcv = c->nzcv;
     __uint128_t sv[32];
     memcpy(sx, c->x, sizeof sx), memcpy(sv, c->v, sizeof sv);
     if (g_time_req) time_run(c), memcpy(c->x, sx, sizeof sx), memcpy(c->v, sv, sizeof sv);
+    if (g_gt_fn) {
+        void (*fn)(Cpu *, void *) = g_gt_fn;
+        fn(c, g_gt_arg);
+        memcpy(c->x, sx, sizeof sx), memcpy(c->v, sv, sizeof sv);
+        __atomic_store_n(&g_gt_fn, NULL, __ATOMIC_RELEASE);
+    }
     uint64_t L = sx[0];
     char *name = (char *)g_buf + CODE_MAX, *mode = name + 64;
     uint64_t *lenp = (uint64_t *)(void *)(g_buf + CODE_MAX + 128);
@@ -156,12 +176,25 @@ static int pcall_hook(Cpu *c, uint64_t addr) {
     return 0;
 }
 
+static volatile float g_time_tol;  // (world time: only when off by more than this many hours; the story's holds kept)
+static volatile float g_time_was = -1;  // (the clock as last read, hours)
 int za_time_set(float hour) {
     if (!(hour >= 0.0f && hour < 24.0f)) return 0;
     hook_on();
+    g_time_tol = 0;
     g_time_hour = hour, g_time_req = 1;
     return 1;
 }
+// A world server's time of day (runtime/hle/team.c world_time_tick): the clock read, set only when it is more than tol
+// hours off - and never while the story holds the clock (a scene that needs its own time: the hold is the game's)
+int game_time_sync(float hour, float tol) {
+    if (!(hour >= 0.0f && hour < 24.0f) || g_time_req) return 0;
+    hook_on();
+    g_time_tol = tol > 0 ? tol : 0.01f;
+    g_time_hour = hour, g_time_req = 1;
+    return 1;
+}
+double game_time_now(void) { return g_time_was; }
 static void time_run(Cpu *c) {  // (the game's thread, regs saved by the caller)
     g_time_req = 0;
     uint64_t *out = (uint64_t *)(void *)(g_buf + CODE_MAX + 192);
@@ -169,14 +202,33 @@ static void time_run(Cpu *c) {  // (the game's thread, regs saved by the caller)
     c->x[8] = (uint64_t)(uintptr_t)out;
     guest_call(c, TIME_MGR_GET);
     uint64_t h = out[0];
-    if (!h) { LOG("[script] time: no time manager\n"); return; }
+    if (!h) { if (!g_time_tol) LOG("[script] time: no time manager\n"); return; }
     c->x[0] = h;
     guest_call(c, TIME_MGR_OF);
     uint64_t p = c->x[0];
     c->x[0] = (uint64_t)(uintptr_t)out;
     guest_call(c, TIME_HANDLE_FREE);
     uint64_t tm = p ? *(const uint64_t *)(uintptr_t)p : 0, clock = tm ? *(const uint64_t *)(uintptr_t)(tm + 0x40) : 0;
-    if (!clock) { LOG("[script] time: no clock\n"); return; }
+    if (!clock) { if (!g_time_tol) LOG("[script] time: no clock\n"); return; }
+    {   // (the clock now: seconds of the day at +CLOCK_NOW)
+        float now_s = *(const float *)(uintptr_t)(clock + CLOCK_NOW);
+        if (now_s >= 0 && now_s < 86400.0f) g_time_was = now_s / 3600.0f;
+        static int dumped;
+        if (getenv("LARECOMP_TIME_DUMP") && dumped++ < 6) {  // (research: the clock's floats)
+            char b[600];
+            int k = 0;
+            for (int o = 0; o < 0x80; o += 4) k += snprintf(b + k, sizeof b - (size_t)k, " +%x=%.1f", o, *(const float *)(uintptr_t)(clock + (uint64_t)o));
+            LOG("[script] time: clock%s\n", b);
+        }
+    }
+    if (g_time_tol > 0) {  // (world time: the story's holds stay; near enough: left as it is)
+        for (int o = 0x5c; o <= 0x70; o += 4)
+            if (*(const float *)(uintptr_t)(clock + (uint64_t)o) >= 0.0f) return;
+        float off = fabsf((float)g_time_was - g_time_hour);
+        if (off > 12) off = 24 - off;
+        if (g_time_was >= 0 && off <= g_time_tol) return;
+        LOG("[script] world time: the clock was %.2f h, the server's %.2f h\n", (double)g_time_was, (double)g_time_hour);
+    }
     for (int o = 0x5c; o <= 0x70; o += 4) {  // (the story's holds on the clock let go - else it puts its own time back)
         float *hold = (float *)(uintptr_t)(clock + (uint64_t)o);
         if (*hold >= 0.0f) LOG("[script] time: the clock's hold +%x (%.2f h) let go\n", o, *hold / 3600.0f), *hold = -1.0f;

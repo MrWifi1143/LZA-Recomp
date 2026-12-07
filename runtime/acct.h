@@ -29,6 +29,16 @@ void acct_boot_sync(uint64_t program_id);
 void acct_save_committed(const char *fs_root);
 void acct_exit(void);  // (from the exit handler, before the process ends: nvn/vulkan/device.c quick_exit_handler)
 
+// What the server is (lzaserver's answer to a 'Q'), for the Online tab: 1 asking, 2 answered (out filled), 3 no answer
+// (an older server, or not reachable), 0 no server. Asks again by itself every 15 s; cheap to call every frame.
+typedef struct {
+    int mode;          // 0 link (Link Play by Link Code), 1 world (everyone sees everyone; the server's time of day)
+    unsigned flags;    // 1 accounts required, 2 accounts (save sync), 4 sign-ups open, 8 teams
+    uint16_t players, max_players;
+    char name[48];
+} AcctServerInfo;
+int acct_server_probe(const char *server, AcctServerInfo *out);
+
 // lasrecomp --account <create | login | logout | status | sync | forget-key> [--server S] [--user NAME]
 //   [--password-file F] [--program-id HEX]: the same steps without a window (tests, scripts); 0 ok
 int acct_cli(int argc, char **argv);
