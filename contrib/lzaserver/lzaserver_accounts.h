@@ -24,6 +24,13 @@ SOCKET lza_listen(int type, const char *bind_addr, int port, int *fam);
 int lza_listen(int type, const char *bind_addr, int port, int *fam);
 #endif
 int accounts_add_user(const AccountsOptions *o, const char *name);
+// The console's account commands (any thread, server running or not): make NAME with that password, or (reset) give
+// it a new one - signed out everywhere. 0 done (err = the account's name); else err says why.
+int accounts_admin_user(const char *name, const char *password, bool reset, char *err, size_t en);
+void accounts_set_signup(bool open);  // (new accounts from the game: on / off)
+bool accounts_signup_open(void);
+int accounts_count(void);
+void accounts_random_password(char *out, size_t n);
 // A play ticket (JOIN, acct_proto.h) by its id: its key and account name; false: unknown or expired (any thread)
 #include <stdint.h>
 #include <stddef.h>
