@@ -14,6 +14,7 @@
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
+#include "nup.h"
 #include "nxpkg.h"
 
 const char *g_romfs_dir;
@@ -149,7 +150,7 @@ static void teardown(void) {
 static bool g_oodle_server;  // --oodle-server: runtime/oodle_server.c
 static bool g_extract_shaders;  // --extract-shaders: the same file (the shader warm-up's first step on Z-A)
 static FILE *g_prepare;  // --prepare: the setup without a window (a launcher's setup step: gamesetup.h setup_prepare)
-static const char *g_game;  // --game <folder or .nsp / .xci>: the game picked for --prepare (more --game: the update, the DLC)
+static const char *g_game;  // --game <folder, .nup or .nsp / .xci>: the game picked for --prepare (more --game: the update, the DLC)
 
 static void boot(const char *root) {
     char exefs[1024], romfs[1024], npdm_path[1024];
@@ -281,7 +282,7 @@ int main(int argc, char **argv) {
             if (keys) { nxpkg_set_keys(v); continue; }  // (prod.keys for the .nsp / .xci: runtime/nxpkg.c)
             setup_prepare_input(v);  // (--prepare: set up from these already? gamesetup.h)
             if (!g_game) g_game = v;
-            else nxpkg_add_path(v);
+            else nxpkg_add_path(v), nup_add_path(v);  // (the update, the DLC: .nsp / .xci, or .nup - runtime/nup.c)
         }
     plat_init();
 #ifdef _WIN32
