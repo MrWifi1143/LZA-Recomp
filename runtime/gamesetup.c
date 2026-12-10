@@ -317,12 +317,12 @@ static bool from_packages(void) {
 // From the player's .nup (runtime/nup.c: unencrypted, no keys), the same way: the exefs of each update in it (newest
 // first, then the base game alone) until one is a supported build, then the RomFS image (the base game's tree with
 // that update's laid over it) and any add-on content. An update's .nup without the base game's isn't enough.
+static const uint64_t NUP_TITLES[] = {TITLE_PLA, TITLE_EEVEE, TITLE_PIKACHU, 0};  // (the games a .nup is read for)
 static bool from_nup(void) {
-    static const uint64_t titles[] = {TITLE_PLA, TITLE_EEVEE, TITLE_PIKACHU, 0};
     char why[512] = "";
     g_state = SETUP_UNPACKING;
     g_fail_file[0] = 0;
-    Nup *p = nup_open(g_folder, titles, why, sizeof why);
+    Nup *p = nup_open(g_folder, NUP_TITLES, why, sizeof why);
     if (!p) {
         LOG("[setup] .nup in %s: %s\n", g_folder, why);
         g_state = SETUP_FAIL_UNPACK;
@@ -483,7 +483,8 @@ static void *setup_thread(void *arg) {
     LOG("[setup] %s: exefs %s, romfs %s, romfs.bin %s\n", g_folder, f.exefs[0] ? f.exefs : "-", f.romfs[0] ? f.romfs : "-",
         f.romfs_bin[0] ? f.romfs_bin : "-");
     if (!f.exefs[0] || (!f.romfs[0] && !f.romfs_bin[0])) {
-        if (nup_any(g_folder)) {  // (a .nup picked, or in the folder picked: read before any .nsp / .xci beside it)
+        if (nup_any(g_folder, NUP_TITLES)) {  // (a .nup picked, or one of this game in the folder picked: read before
+            // any .nsp / .xci beside it - another game's .nup there leaves those to be read as before)
             if (from_nup() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
             LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");
             g_running = false;
