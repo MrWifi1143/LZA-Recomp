@@ -6,9 +6,15 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your own Pokémon Legends: Z-A: the base game's .nsp or .xci, or the folder with the base game and the 2.0.2 update (.nsp / .xci, or the extracted exefs and romfs).",
+      "label": "Your own Pokémon Legends: Z-A (.nup, or .xci/.nsp with keys): a .nup of the base game with the 2.0.2 update, the base game's .nsp or .xci, or the folder with the base game and the 2.0.2 update (.nsp / .xci, or the extracted exefs and romfs).",
       "role": "game",
       "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nup"
+          ]
+        },
         {
           "type": "file",
           "extensions": [
@@ -29,28 +35,46 @@
     },
     {
       "id": "update",
-      "label": "The 2.0.2 update (.nsp). Not needed when the folder you picked has it. Other versions (2.0.0) don't work.",
+      "label": "The 2.0.2 update (.nup, or .nsp with keys). Not needed when your .nup or the folder you picked has it. Other versions (2.0.0) don't work.",
       "role": "update",
       "optional": true,
       "formats": [
         {
           "type": "file",
           "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": [
             "nsp"
+          ],
+          "requires": [
+            "keys"
           ]
         }
       ]
     },
     {
       "id": "dlc",
-      "label": "Mega Dimension, the DLC (.nsp), if you own it. Not needed to play.",
+      "label": "Mega Dimension, the DLC (.nup, or .nsp with keys), if you own it. Not needed to play.",
       "role": "dlc",
       "optional": true,
       "formats": [
         {
           "type": "file",
           "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": [
             "nsp"
+          ],
+          "requires": [
+            "keys"
           ]
         }
       ]
@@ -59,13 +83,14 @@
       "id": "keys",
       "label": "prod.keys, dumped from your own Switch (Lockpick_RCM).",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "prepare": {
     "program": [
       "ZARecomp.exe",
-      "ZARecomp"
+      "ZARecomp",
+      "LZA-Recomp-ZA-linux-x86_64.AppImage"
     ],
     "args": [
       "--prepare",
@@ -74,13 +99,13 @@
       "--game={input:dlc}",
       "--keys={input:keys}"
     ],
-    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)",
-    "timeout": 10800
+    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)"
   },
   "start": {
     "program": [
       "ZARecomp.exe",
-      "ZARecomp"
+      "ZARecomp",
+      "LZA-Recomp-ZA-linux-x86_64.AppImage"
     ]
   },
   "config": [
@@ -93,18 +118,14 @@
           "if": "{install}/ZARecomp.exe"
         },
         {
-          "path": "{install}/larecomp.ini",
-          "if": "{install}/lasrecomp"
-        },
-        {
-          "path": "{local}/zarecomp/larecomp.ini"
+          "path": "{data}/larecomp.ini"
         }
       ]
     }
   ],
   "saves": [
     "{install}/save",
-    "{local}/zarecomp/save"
+    "{data}/save"
   ],
   "folders": {
     "data": [
@@ -113,11 +134,7 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp"
+        "path": "{data}"
       }
     ],
     "saves": [
@@ -126,11 +143,7 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}/save",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp/save"
+        "path": "{data}/save"
       }
     ],
     "logs": [
@@ -139,17 +152,13 @@
         "if": "{install}/ZARecomp.exe"
       },
       {
-        "path": "{install}",
-        "if": "{install}/lasrecomp"
-      },
-      {
-        "path": "{local}/zarecomp"
+        "path": "{data}"
       }
     ]
   },
   "exit_codes": {
-    "20": "No game files were found in what you picked. Pick the folder with your .nsp / .xci files, or the one with exefs and romfs.",
-    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), or dump them as .nsp / .xci.",
+    "20": "No game files were found in what you picked. Pick your .nup, the folder with your .nsp / .xci files, or the one with exefs and romfs.",
+    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), use a .nup, or dump them as .nsp / .xci.",
     "22": "That isn't Pokémon Legends: Z-A. Pick your own Pokémon Legends: Z-A.",
     "23": "The game files couldn't be copied. Check there are about 25 GB free and try again.",
     "24": "The game code didn't build. Check there are a few GB free and try again; details in lasrecomp.log.",
@@ -157,7 +166,7 @@
     "26": "This needs Pokémon Legends: Z-A version 2.0.2: the base game and the 2.0.2 update. Update the game on your Switch and dump it again.",
     "27": "No keys were found for your game files. Add the prod.keys dumped from your own Switch.",
     "28": "Your keys can't open those game files. Dump prod.keys again from your Switch on its current system version.",
-    "29": "Only the update was found, not the base game. Add the base game's .nsp / .xci too.",
+    "29": "Only the update was found, not the base game. Add the base game too (its .nup, or its .nsp / .xci).",
     "30": "Those game files couldn't be read. The dump may be damaged; details in lasrecomp.log.",
     "31": "The game can't find its own files in those: the base game doesn't fit the update. Dump the base game again from your own Switch; details in lasrecomp.log.",
     "32": "Your base game file is damaged or altered (what's in it doesn't match its own checksum). Dump the base game again from your own Switch.",
