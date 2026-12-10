@@ -80,6 +80,7 @@ What you need, all from your own Switch:
 - the base game and the **2.0.2 update**, dumped as `.nsp` (or `.xci` for the game card)
 - `prod.keys` (dumped with Lockpick_RCM)
 - optional: the Mega Dimension DLC `.nsp`, if you own it
+- or all of it in one `.nup`, made from your own dump with [NUP](https://github.com/a55uka/nup): it isn't encrypted, so it needs no `prod.keys`
 
 Put the `.nsp` / `.xci` files in one folder and pick it in the launcher (**Game Files**). The recomp reads them itself, like the
 emulators do: it applies the 2.0.2 update over the base game, writes only what it needs (the game code, one RomFS
