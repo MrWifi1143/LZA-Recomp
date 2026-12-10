@@ -6,35 +6,38 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your own Pokémon Legends: Arceus: the base game's .nsp or .xci, or the folder with the base game and the 1.1.1 update (.nsp / .xci, or the extracted exefs and romfs).",
+      "label": "Your own Pokémon Legends: Arceus (.nup, or .xci/.nsp with keys): a .nup of the base game with the 1.1.1 update, the base game's .nsp or .xci, or the folder with the base game and the 1.1.1 update (.nsp / .xci, or the extracted exefs and romfs).",
       "role": "game",
       "formats": [
+        { "type": "file", "extensions": ["nup"] },
         { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] },
         { "type": "folder", "requires": ["keys"] }
       ]
     },
     {
       "id": "update",
-      "label": "The 1.1.1 update (.nsp). Not needed when the folder you picked has it.",
+      "label": "The 1.1.1 update (.nup, or .nsp with keys). Not needed when your .nup or the folder you picked has it.",
       "role": "update",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["nsp"] }]
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["nsp"], "requires": ["keys"] }
+      ]
     },
     {
       "id": "keys",
       "label": "prod.keys, dumped from your own Switch (Lockpick_RCM).",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
     }
   ],
   "prepare": {
-    "program": ["PLARecomp.exe", "PLARecomp"],
+    "program": ["PLARecomp.exe", "LZA-Recomp-PLA-linux-x86_64.AppImage", "PLARecomp"],
     "args": ["--prepare", "--game={input:game}", "--game={input:update}", "--keys={input:keys}"],
-    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)",
-    "timeout": 10800
+    "label": "Reading your game files and building the game code for your PC (once, 10-30 minutes)"
   },
   "start": {
-    "program": ["PLARecomp.exe", "PLARecomp"]
+    "program": ["PLARecomp.exe", "LZA-Recomp-PLA-linux-x86_64.AppImage", "PLARecomp"]
   },
   "config": [
     {
@@ -42,39 +45,35 @@
       "format": "ini",
       "file": [
         { "path": "{install}/larecomp.ini", "if": "{install}/PLARecomp.exe" },
-        { "path": "{install}/larecomp.ini", "if": "{install}/lasrecomp" },
-        { "path": "{local}/plarecomp/larecomp.ini" }
+        { "path": "{data}/larecomp.ini" }
       ]
     }
   ],
-  "saves": ["{install}/save", "{local}/plarecomp/save"],
+  "saves": ["{install}/save", "{data}/save"],
   "folders": {
     "data": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp" }
+      { "path": "{data}" }
     ],
     "saves": [
       { "path": "{install}/save", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}/save", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp/save" }
+      { "path": "{data}/save" }
     ],
     "logs": [
       { "path": "{install}", "if": "{install}/PLARecomp.exe" },
-      { "path": "{install}", "if": "{install}/lasrecomp" },
-      { "path": "{local}/plarecomp" }
+      { "path": "{data}" }
     ]
   },
   "exit_codes": {
-    "20": "No game files were found in what you picked. Pick the folder with your .nsp / .xci files, or the one with exefs and romfs.",
-    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), or dump them as .nsp / .xci.",
+    "20": "No game files were found in what you picked. Pick your .nup, the folder with your .nsp / .xci files, or the one with exefs and romfs.",
+    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), use a .nup, or dump them as .nsp / .xci.",
     "22": "That isn't Pokémon Legends: Arceus. Pick your own Pokémon Legends: Arceus.",
     "23": "The game files couldn't be copied. Check there are about 25 GB free and try again.",
     "24": "The game code didn't build. Check there are a few GB free and try again; details in lasrecomp.log.",
     "25": "The game code builder is missing from this copy. Reinstall the recomp.",
     "26": "No keys were found for your game files. Add the prod.keys dumped from your own Switch.",
     "27": "Your keys can't open those game files. Dump prod.keys again from your Switch on its current system version.",
-    "28": "Only the update was found, not the base game. Add the base game's .nsp / .xci too.",
+    "28": "Only the update was found, not the base game. Add the base game too (its .nup, or its .nsp / .xci).",
     "29": "Those game files couldn't be read. The dump may be damaged; details in lasrecomp.log.",
     "30": "This needs Pokémon Legends: Arceus version 1.1.1 (the base game and the 1.1.1 update); those files are another version. Update the game to 1.1.1 on your Switch and dump the base game and the update.",
     "31": "The game can't find its own files in those: the base game doesn't fit the update. Dump the base game again from your own Switch; details in lasrecomp.log.",

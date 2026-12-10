@@ -41,7 +41,8 @@ How to play (AppImage)
 
 The AppImage itself is never written to: settings (larecomp.ini), saves (save/), the game files (extracted/), caches
 (cache/), mods (mods/) and the log (lasrecomp.log) are in ~/.local/share/plarecomp/ ($XDG_DATA_HOME/plarecomp). To back up
-or move the game, copy that folder. LARECOMP_DATA_ROOT=<folder> starts it with another folder.
+or move the game, copy that folder. LARECOMP_DATA_ROOT=<folder> starts it with another folder. Installed by RecompLauncher,
+they are in the game's recompdata folder instead (RECOMPLAUNCHER_DATA).
 On Steam Deck / SteamOS: add the AppImage to Steam as a non-Steam game to play it from Game Mode.
 
 Start screen options

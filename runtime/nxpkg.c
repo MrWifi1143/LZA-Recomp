@@ -285,6 +285,13 @@ static void sha_final(Sha *c, uint8_t out[32]) {
     sha_update(c, pad, 8);
     for (int i = 0; i < 32; i++) out[i] = (uint8_t)(c->s[i / 4] >> (24 - 8 * (i % 4)));
 }
+NxSha *nxpkg_sha_new(void) {
+    Sha *c = malloc(sizeof *c);
+    if (c) sha_init(c);
+    return (NxSha *)c;
+}
+void nxpkg_sha_update(NxSha *c, const void *p, size_t n) { sha_update((Sha *)c, p, n); }
+void nxpkg_sha_final(NxSha *c, uint8_t out[32]) { sha_final((Sha *)c, out), free(c); }
 
 static void hex(const uint8_t *b, size_t n, char *out) {
     for (size_t i = 0; i < n; i++) out[2 * i] = "0123456789abcdef"[b[i] >> 4], out[2 * i + 1] = "0123456789abcdef"[b[i] & 15];
