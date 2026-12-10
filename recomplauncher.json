@@ -157,8 +157,8 @@
     ]
   },
   "exit_codes": {
-    "20": "No game files were found in what you picked. Pick the folder with your .nsp / .xci files, or the one with exefs and romfs.",
-    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), or dump them as .nsp / .xci.",
+    "20": "No game files were found in what you picked. Pick your .nup, the folder with your .nsp / .xci files, or the one with exefs and romfs.",
+    "21": "Those are compressed game files (.nsz / .xcz). Decompress them first (nsz -D), use a .nup, or dump them as .nsp / .xci.",
     "22": "That isn't Pokémon Legends: Z-A. Pick your own Pokémon Legends: Z-A.",
     "23": "The game files couldn't be copied. Check there are about 25 GB free and try again.",
     "24": "The game code didn't build. Check there are a few GB free and try again; details in lasrecomp.log.",
@@ -166,7 +166,7 @@
     "26": "This needs Pokémon Legends: Z-A version 2.0.2: the base game and the 2.0.2 update. Update the game on your Switch and dump it again.",
     "27": "No keys were found for your game files. Add the prod.keys dumped from your own Switch.",
     "28": "Your keys can't open those game files. Dump prod.keys again from your Switch on its current system version.",
-    "29": "Only the update was found, not the base game. Add the base game's .nsp / .xci too.",
+    "29": "Only the update was found, not the base game. Add the base game too (its .nup, or its .nsp / .xci).",
     "30": "Those game files couldn't be read. The dump may be damaged; details in lasrecomp.log.",
     "31": "The game can't find its own files in those: the base game doesn't fit the update. Dump the base game again from your own Switch; details in lasrecomp.log.",
     "32": "Your base game file is damaged or altered (what's in it doesn't match its own checksum). Dump the base game again from your own Switch.",
