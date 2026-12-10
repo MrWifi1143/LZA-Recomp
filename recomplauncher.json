@@ -6,9 +6,15 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your own Pokémon Legends: Z-A: the base game's .nsp or .xci, or the folder with the base game and the 2.0.2 update (.nsp / .xci, or the extracted exefs and romfs).",
+      "label": "Your own Pokémon Legends: Z-A (.nup, or .xci/.nsp with keys): a .nup of the base game with the 2.0.2 update, the base game's .nsp or .xci, or the folder with the base game and the 2.0.2 update (.nsp / .xci, or the extracted exefs and romfs).",
       "role": "game",
       "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nup"
+          ]
+        },
         {
           "type": "file",
           "extensions": [
@@ -29,28 +35,46 @@
     },
     {
       "id": "update",
-      "label": "The 2.0.2 update (.nsp). Not needed when the folder you picked has it. Other versions (2.0.0) don't work.",
+      "label": "The 2.0.2 update (.nup, or .nsp with keys). Not needed when your .nup or the folder you picked has it. Other versions (2.0.0) don't work.",
       "role": "update",
       "optional": true,
       "formats": [
         {
           "type": "file",
           "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": [
             "nsp"
+          ],
+          "requires": [
+            "keys"
           ]
         }
       ]
     },
     {
       "id": "dlc",
-      "label": "Mega Dimension, the DLC (.nsp), if you own it. Not needed to play.",
+      "label": "Mega Dimension, the DLC (.nup, or .nsp with keys), if you own it. Not needed to play.",
       "role": "dlc",
       "optional": true,
       "formats": [
         {
           "type": "file",
           "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": [
             "nsp"
+          ],
+          "requires": [
+            "keys"
           ]
         }
       ]
