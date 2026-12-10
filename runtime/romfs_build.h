@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,6 +15,13 @@ extern "C" {
 // the total, now and then. false = failed (why: a short message).
 bool romfs_build(const char *dir, const char *out, void (*progress)(uint64_t done, uint64_t total), char *why,
                  size_t why_size);
+// The same from a list of n files that aren't in a folder (a .nup package's tree, runtime/nup.c): each one's path in
+// the image ("arc/data.trpfs"), its size, and src, handed to write to put its bytes into out (adding them to *done and
+// calling progress as it goes). Paths are unique, without "." or ".." parts.
+typedef bool (*romfs_write_fn)(void *ctx, const void *src, FILE *out, uint64_t *done, uint64_t total,
+                               void (*progress)(uint64_t done, uint64_t total));
+bool romfs_build_list(int n, const char *const *paths, const uint64_t *sizes, const void *const *srcs, romfs_write_fn write,
+                      void *ctx, const char *out, void (*progress)(uint64_t done, uint64_t total), char *why, size_t why_size);
 
 // Checks a RomFS image's tables the way the game's RomFS code uses them: every file in the file table found again by
 // its path, through the directory and file hash tables. false = the game wouldn't find (some of) its own files (why:
