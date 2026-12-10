@@ -17,8 +17,9 @@ typedef struct Nup Nup;
 // A .nup given on the command line after the game (runtime/main.c: the --game paths after the first, a launcher's
 // update and DLC inputs): read along with the game's.
 void nup_add_path(const char *path);
-// True when `path` is a .nup file, or a folder with one (searched a few levels deep).
-bool nup_any(const char *path);
+// True when `path` is a .nup file, or a folder with a .nup (searched a few levels deep) whose base game or update is one
+// of titles (0-terminated), or that can't be read.
+bool nup_any(const char *path, const uint64_t *titles);
 // Opens every .nup in `path` (NULL: none) and in the paths given with nup_add_path. titles: the wanted base program ids, best
 // first, 0-terminated. NULL = no .nup, or one that couldn't be read (why: a short message for the log).
 Nup *nup_open(const char *path, const uint64_t *titles, char *why, size_t why_size);

@@ -302,6 +302,8 @@ static bool from_packages(void) {
 // From the player's .nup (runtime/nup.c: unencrypted, no keys), the same way: the exefs of each update in it (newest
 // first, then the base game alone) until one is a supported build, then the RomFS image (the base game's tree with
 // that update's laid over it) and the add-on content. An update's .nup without the base game's isn't enough.
+// (a .nup in a folder is read only when it holds Z-A itself: another game's there leaves the .nsp / .xci beside it as before)
+static const uint64_t NUP_GATE[] = {TITLE_ZA, 0};
 static bool from_nup(void) {
     static const uint64_t titles[] = {TITLE_ZA, TITLE_PLA, TITLE_EEVEE, TITLE_PIKACHU, 0};
     char why[512] = "";
@@ -435,7 +437,7 @@ static void *setup_thread(void *arg) {
     LOG("[setup] %s: exefs %s, romfs %s, romfs.bin %s\n", g_folder, f.exefs[0] ? f.exefs : "-", f.romfs[0] ? f.romfs : "-",
         f.romfs_bin[0] ? f.romfs_bin : "-");
     if (!f.exefs[0] || (!f.romfs[0] && !f.romfs_bin[0])) {
-        if (nup_any(g_folder)) {  // (a .nup picked, or in the folder picked: read before any .nsp / .xci beside it)
+        if (nup_any(g_folder, NUP_GATE)) {  // (a .nup picked, or one of Z-A in the folder picked: read before any .nsp / .xci)
             if (from_nup() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
             LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");
             g_running = false;

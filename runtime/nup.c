@@ -111,11 +111,28 @@ static int find_all(const char *path, char list[][1024]) {
     return n;
 }
 
-bool nup_any(const char *path) {
+static bool open_file(NupFile *n, const char *path, char *why, size_t wn);
+bool nup_any(const char *path, const uint64_t *titles) {
     char list[MAX_FILES][1024];
     int n = 0;
+    struct stat st;
     if (path && *path) find(path, 0, list, &n);
-    return n > 0;
+    if (!n) return false;
+    if (!stat(path, &st) && S_ISREG(st.st_mode)) return true;  // (the .nup picked itself: another game's gets its own message)
+    for (int i = 0; i < n; i++) {  // (in a folder: only one holding the game, so another game's beside .nsp / .xci files is passed by)
+        NupFile f = {0};
+        char why[256];
+        bool hit = !open_file(&f, list[i], why, sizeof why);  // (one that can't be read: read anyway, its message said)
+        for (uint32_t k = 0; !hit && k < f.npkg; k++) {
+            const uint8_t *r = f.toc + f.pkgs + 0x40 * k;
+            for (int w = 0; (r[0x18] == KIND_BASE || r[0x18] == KIND_UPDATE) && titles && titles[w] && !hit; w++)
+                hit = (u64(r) & ~0x800ull) == titles[w];
+        }
+        if (f.f) fclose(f.f);
+        free(f.toc);
+        if (hit) return true;
+    }
+    return false;
 }
 
 // ------------------------------------------------------------------ reading one
