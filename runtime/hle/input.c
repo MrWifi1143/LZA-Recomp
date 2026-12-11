@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../platform.h"
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
 #include "../settings.h"
@@ -603,6 +604,39 @@ static char g_replay_text[8][96];
 static int g_nreplay_text, g_replay_text_next;
 static _Atomic uint64_t script_buttons;
 static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
+// The scripted-input queue: LARECOMP_LIVE's commands and input_macro()'s (lines "<frames> <keys>" or "<n>ms <keys>";
+// as Z-A's runtime/hle/input.c)
+static struct { long len; bool ms, macro; char keys[120]; } g_mq[256];  // (macro: an input_macro() line)
+static int g_mqh, g_mqt;
+static bool g_mq_active;
+static bool g_mq_macro;      // (input_macro's lines queued: busy until the queue is empty)
+static bool g_mq_now_macro;  // (the line pressing now is input_macro()'s: never swallowed)
+static void mq_push_line_as(const char *line, bool macro) {
+    long len;
+    char keys[120], unit[8] = "";
+    bool ms = sscanf(line, "%ld%7[ms] %119s", &len, unit, keys) == 3 && !strcmp(unit, "ms");
+    if ((ms || sscanf(line, "%ld %119s", &len, keys) == 2) && (g_mqt + 1) % 256 != g_mqh)
+        g_mq[g_mqt].len = len, g_mq[g_mqt].ms = ms, g_mq[g_mqt].macro = macro, snprintf(g_mq[g_mqt].keys, 120, "%s", keys),
+        g_mqt = (g_mqt + 1) % 256;
+}
+// Buttons pressed for the player, on top of their own input (the walk-up trade's menu keys: hle/pla_world.c)
+void input_macro(const char *lines) {
+    for (const char *l = lines; l && *l;) {
+        const char *e = strchr(l, '\n');
+        char line[160];
+        size_t n = e ? (size_t)(e - l) : strlen(l);
+        snprintf(line, sizeof line, "%.*s", (int)(n < sizeof line - 1 ? n : sizeof line - 1), l);
+        mq_push_line_as(line, true);
+        l = e ? e + 1 : NULL;
+    }
+    g_mq_macro = true;
+}
+bool input_macro_busy(void) {
+    if (g_mq_macro && !g_mq_active && g_mqh == g_mqt) g_mq_macro = false;
+    return g_mq_macro;
+}
+volatile uint64_t g_input_swallow;  // buttons kept from the game (the player's own, and the test queue's - LARECOMP_LIVE
+                                    // presses as a player's would be; never input_macro()'s own)
 // A plugin's controller (plugin.h set_pad: a VR mod's motion controllers), added to the player's own
 static _Atomic uint64_t plugin_buttons;
 static _Atomic int32_t plugin_lx, plugin_ly, plugin_rx, plugin_ry;
@@ -841,14 +875,15 @@ void input_frame(uint64_t frame) {
         // run one after another; <dir>/state says the frame and what's left (screenshots: <dir>/shot, nvn/vulkan/device.c)
         static const char *dir = (const char *)1;
         if (dir == (const char *)1) dir = getenv("LARECOMP_LIVE");
-        if (dir) {
+        if (dir || g_mq_active || g_mqh != g_mqt) {
             static long off;
-            static struct { long len; char keys[120]; } q[256];
-            static int qh, qt;
-            static uint64_t until;
-            static bool active;
+            static uint64_t until, until_ns;
+#define q g_mq
+#define qh g_mqh
+#define qt g_mqt
+#define active g_mq_active
             char path[1100], line[160];
-            {   // (<dir>/rumble "<low> <high>": a vibration as the game sends one, both sides - the strength test)
+            if (dir) {   // (<dir>/rumble "<low> <high>": a vibration as the game sends one, both sides - the strength test)
                 snprintf(path, sizeof path, "%s/rumble", dir);
                 FILE *r = fopen(path, "r");
                 float lo = 0, hi = 0;
@@ -860,22 +895,20 @@ void input_frame(uint64_t frame) {
                 }
                 if (r) fclose(r), remove(path);
             }
-            snprintf(path, sizeof path, "%s/cmd", dir);
-            FILE *f = fopen(path, "r");
+            snprintf(path, sizeof path, "%s/cmd", dir ? dir : "");
+            FILE *f = dir ? fopen(path, "r") : NULL;
             if (f) {
                 fseek(f, 0, SEEK_END);
                 if (ftell(f) < off) off = 0;  // (the file written anew, shorter: read it from the start)
                 fseek(f, off, SEEK_SET);
                 while ((qt + 1) % 256 != qh && fgets(line, sizeof line, f) && strchr(line, '\n')) {  // (a full queue: the
                     off = ftell(f);                                                                   // rest read later)
-                    long len;
-                    char keys[120];
-                    if (sscanf(line, "%ld %119s", &len, keys) == 2 && (qt + 1) % 256 != qh) q[qt].len = len, snprintf(q[qt].keys, 120, "%s", keys), qt = (qt + 1) % 256;
+                    mq_push_line_as(line, false);
                 }
                 fclose(f);
             }
-            if (active && frame >= until) active = false, qh = (qh + 1) % 256;
-            if (!active && qh != qt) active = true, until = frame + (uint64_t)q[qh].len;
+            if (active && (q[qh].ms ? plat_now_ns() >= until_ns : frame >= until)) active = false, qh = (qh + 1) % 256;
+            if (!active && qh != qt) active = true, until = frame + (uint64_t)q[qh].len, until_ns = plat_now_ns() + (uint64_t)q[qh].len * 1000000ull;
             uint64_t b = 0;
             int32_t lx = 0, ly = 0, rx = 0, ry = 0;
             static const char *const nm[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
@@ -903,7 +936,7 @@ void input_frame(uint64_t frame) {
                 }
             }
             static uint64_t last_state;
-            if (frame - last_state >= 5) {  // (often: test scripts steer by the player position in it)
+            if (dir && frame - last_state >= 5) {  // (often: test scripts steer by the player position in it)
                 last_state = frame;
                 snprintf(path, sizeof path, "%s/state", dir);
                 FILE *o = fopen(path, "w");
@@ -916,8 +949,13 @@ void input_frame(uint64_t frame) {
                     fclose(o);
                 }
             }
+#undef q
+#undef qh
+#undef qt
+#undef active
             script_buttons = b, script_lx = lx, script_ly = ly, script_rx = rx, script_ry = ry;
-            return;
+            g_mq_now_macro = g_mq_active && g_mq[g_mqh].macro;
+            if (dir || g_mq_active || g_mqh != g_mqt) return;
         }
     }
     {   // LARECOMP_REPLAY=<file>: a LARECOMP_REC recording, by game frame
@@ -1108,7 +1146,8 @@ static void fill_state(Cpu *c) {
     const uint64_t zr = input_pad_finger_on() ? 1ull << BTN_ZR : 0;  // (with the finger on, the controller's ZR touches)
     if (wheel_until[0] || wheel_until[1]) recompute_keyboard();  // (a wheel notch's binding lets go by time)
     bool grab = scriptinput_grabbed();  // (a script's menu: the test harness' buttons - <live>/cmd - are its too)
-    uint64_t b = menu ? (grab ? 0 : script_buttons & ~zr) : key_buttons | plugin_buttons | ((pad_buttons | script_buttons) & ~zr);
+    uint64_t b = menu ? (grab ? 0 : script_buttons & ~zr) : ((key_buttons | plugin_buttons | (pad_buttons & ~zr)) & ~g_input_swallow) |
+                                               (script_buttons & ~zr & (g_mq_now_macro ? ~0ull : ~g_input_swallow));
     {
         uint64_t menu_mouse_buttons(Cpu *c);  // (runtime/hle/menu_mouse.c: the mouse in the game's menus)
         uint64_t m = menu_mouse_buttons(c);

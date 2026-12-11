@@ -247,6 +247,7 @@ typedef struct {
     char heard_type[MAXMIR];
     int st_own;            // (the person those were set on, + 1: another gets them all again)
     int64_t draw_t;        // (the moment drawn now, in their clock)
+    char name[32];         // (their account's name, from their 'N1': the walk-up trade's notes)
 } Peer;
 static Peer g_peers[MAXPEER];
 
@@ -351,6 +352,445 @@ static void peer_let_go(Peer *p, const char *why) {
     p->own = -1, p->own_up = 0, p->ov = -1, p->sk = 0, p->far_ns = 0;
 }
 
+// ---- The walk-up trade (as Z-A's, runtime/hle/warp.c there): Talk to another player's person asks them to trade; them
+// doing the same by ours answers. Both games then open the trading post's own Link Trade - what Simona's script
+// (bin/haxe/release/event/commutradeevent.blua, "I want to trade Pokemon") calls: AppCommand.NetTradeCall =
+// UIResidentManager:StartMenuEvent(20), run here in the game's own Lua (hle/pla_script.c) - then "Someone nearby",
+// the note after it, and its Link Code entry answered once with the trade's code (runtime/ui/menu.mm g_kbd_auto_once;
+// the relay plugin takes the code as the server's lobby): from there the game's own trade, its saving and evolutions.
+// Who is in front of us: the game's own talk query (hle/pla_npc.c pla_npc_world_talk_on) asks about their person each
+// frame it is the one the player would talk to - only in the field and free (not in a menu, an event, a battle; riding:
+// below, never). Then a corner note says what A does ("A: trade with <their name>") and A is kept from the game
+// (g_input_swallow, runtime/hle/input.c) and taken as the trade's. The game's own "A <name>" prompt isn't used: over our
+// dressed person it showed the copied placement's name, metres off (research LARECOMP_TRADE_PROMPT=1).
+// The trading post must be open in our save (work WSYS_FACILITY_OPEN_COMMU, as Simona's offer): else "later in the story".
+// Packets: 'T' '1' u8 kind (3 asked, 4 answered, 9 the link's state - Z-A's types), u8 state, u32 Link Code, u64 to
+// (16 B); 'N' '1' u8 n, our name's n bytes (the account's) - for the note, on change and every 5 s.
+void input_macro(const char *lines);
+bool input_macro_busy(void);
+uint64_t input_buttons_now(void);
+extern volatile uint64_t g_input_swallow;
+#define BTN_A_BIT 1ull
+void menu_notice_for(const char *text, unsigned ms);
+extern char g_kbd_auto_once[32];
+int pla_script(const char *code);
+int pla_script_result(int id, char *out, int cap);
+int warp_work(const char *name, int set, int64_t value, int64_t *out);
+bool acct_signed_in(char *name, size_t n);
+uint64_t world_self_id(void);
+int ldn_trade_state(void);  // (1 our room open, 2 someone joined it, 4 we joined a room, 8 the game is in Link Play)
+void ldn_trade_role(int role, unsigned secs);
+void ldn_trade_partner(int up);
+uint64_t ldn_trade_active_ns(void);
+#define TRADE_LINK_S 75
+static int g_trade;            // 0 nothing, 1 we asked, 2 they asked
+static uint64_t g_trade_with;  // (that player)
+static uint32_t g_trade_code;
+static uint64_t g_trade_at;    // (ns)
+static uint64_t g_trade_ask_ns;  // (when our ask last went out)
+static volatile int g_talk_req;  // (their person's index + 1: A on it - the game thread's, taken on the world tick)
+static volatile int g_target_own = -1;  // (the person the game's Talk prompt is on now, and since when)
+static volatile uint64_t g_target_ns;
+static volatile int g_trade_test;  // (research <live>/npc "tradetest <code>": the trade's start alone, one copy)
+
+// (a trade's own note: the corner hint below waits while it shows - up to 4 s - instead of painting over it)
+static uint64_t g_note_until;
+static void trade_note(const char *text, unsigned ms) {
+    menu_notice_for(text, ms);
+    g_note_until = plat_now_ns() + (uint64_t)(ms < 4000 ? ms : 4000) * 1000000ull;
+}
+static void trade_pkt(uint8_t kind, uint8_t state, uint64_t to, uint32_t code) {
+    if (!w_send || !w_avail || !w_avail()) return;
+    uint8_t b[16] = {'T', '1', kind, state};
+    memcpy(b + 4, &code, 4), memcpy(b + 8, &to, 8);
+    w_send(b, 16);
+}
+// (an ask or an answer goes out three times: at once, 0.5 s and 1.5 s later; the asker asks again every 2 s until the
+// trade starts, the answerer answers such a repeat again, its word that its room is up starts the asker too - Z-A's)
+static struct { uint8_t kind; uint64_t to; uint32_t code; uint64_t due; } g_tq[8];
+static int g_tqn;
+static void trade_send_one(int accept, uint64_t to, uint32_t code) {
+    trade_pkt(accept ? 4 : 3, 0, to, code);
+    if (!accept) g_trade_ask_ns = plat_now_ns();
+}
+static void trade_send(int accept, uint64_t to, uint32_t code) {
+    trade_send_one(accept, to, code);
+    static const unsigned later_ms[2] = {500, 1500};
+    uint64_t now = plat_now_ns();
+    for (int i = 0; i < 2; i++) {
+        if (g_tqn == 8) memmove(g_tq, g_tq + 1, 7 * sizeof g_tq[0]), g_tqn = 7;  // (full: the oldest goes)
+        g_tq[g_tqn].kind = accept ? 4 : 3, g_tq[g_tqn].to = to, g_tq[g_tqn].code = code, g_tq[g_tqn++].due = now + later_ms[i] * 1000000ull;
+    }
+}
+static void trade_send_due(uint64_t now, int drop_asks) {  // (drop_asks: we aren't asking any more - its copies stay home)
+    int j = 0;
+    for (int i = 0; i < g_tqn; i++) {
+        if (drop_asks && g_tq[i].kind == 3) continue;
+        if (g_tq[i].due <= now) trade_pkt(g_tq[i].kind, 0, g_tq[i].to, g_tq[i].code);
+        else g_tq[j++] = g_tq[i];
+    }
+    g_tqn = j;
+}
+static struct { uint64_t from; uint32_t code; } g_asks_seen[8];  // (asks we had - their repeats aren't new asks)
+static int g_asks_seen_pos;
+static bool ask_seen(uint64_t from, uint32_t code) {
+    for (int i = 0; i < 8; i++) if (g_asks_seen[i].from == from && g_asks_seen[i].code == code) return true;
+    return false;
+}
+static void ask_note(uint64_t from, uint32_t code) {
+    if (ask_seen(from, code)) return;
+    g_asks_seen[g_asks_seen_pos].from = from, g_asks_seen[g_asks_seen_pos].code = code, g_asks_seen_pos = (g_asks_seen_pos + 1) % 8;
+}
+static Peer *peer_of(uint64_t id) {
+    for (int i = 0; i < MAXPEER; i++) if (g_peers[i].have && g_peers[i].id == id) return &g_peers[i];
+    return NULL;
+}
+static const char *peer_name(uint64_t id) {  // (their account's name, as they sent it; else "the other player")
+    const Peer *p = peer_of(id);
+    return p && p->name[0] ? p->name : "the other player";
+}
+// the trading post open in our save, as Simona offers trades (work WSYS_FACILITY_OPEN_COMMU; LARECOMP_TRADE_OPEN=1: as if)
+static bool trade_open(void) {
+    if (getenv("LARECOMP_TRADE_OPEN") && atoi(getenv("LARECOMP_TRADE_OPEN")) > 0) return true;
+    int64_t v = 0;
+    return warp_work("WSYS_FACILITY_OPEN_COMMU", 0, 0, &v) && v > 0;
+}
+
+// ---- the link (Z-A's: runtime/services/ldn.c ldn_trade_role - the answerer hosts, the asker only joins, its looks wait
+// until the answerer's room is up; the answerer says so, 'T' 9 state 1). Not linked by the end of TRADE_LINK_S: both are
+// told (state 3), a note says so, and the game is backed out of its search
+static struct {
+    int role;  // 0 none, 1 we host (we answered), 2 we join (we asked)
+    uint64_t with;
+    uint32_t code;
+    uint64_t start_ns, linked_ns, up_sent_ns;
+    int up_sent, matched, active, dropped, retries, again_presses;
+    uint64_t inactive_ns, again_ns;
+    int kbd_presses;   // (A's pressed into the trade's menu until its Link Code entry took the code)
+    uint64_t kbd_ns;
+    int script;        // (the menu's script job)
+} g_tl;
+// (backing the game out of a search that didn't link - Arceus: B ends the search ("Ending communication..."), back to the
+// choice of who to trade with; B there leaves the menu. So: B every 3 s while the game still searches (up to 6), then B
+// until the game's own word is that its menu is closed (UIResidentManager:IsMenuEventExecuting, asked in its Lua - up
+// to 4); no presses past that: a B in the field crouches, an A there could talk to someone)
+static struct { int stage, tries, menu_job, b_presses; uint64_t tried_ns; } g_bo;
+static void trade_link_send(uint8_t state) { trade_pkt(9, state, g_tl.with, g_tl.code); }
+static void trade_link_end(const char *why, bool tell, bool back_out) {
+    LOG("[world] trade: %s (%s, %.1f s after it began)\n", why, g_tl.role == 1 ? "we host" : "we join",
+        (double)(plat_now_ns() - g_tl.start_ns) / 1e9);
+    if (tell)
+        for (int i = 0; i < 3; i++) trade_link_send(3);
+    ldn_trade_role(0, 0);
+    g_tl.role = 0;
+    if (!g_tl.matched) g_kbd_auto_once[0] = 0;  // (a Link Code still waiting for a keyboard: not for the next one the player opens)
+    if (back_out) memset(&g_bo, 0, sizeof g_bo), g_bo.stage = 1, g_bo.tried_ns = plat_now_ns() - 3000000000ull;
+}
+static void back_out_frame(uint64_t now) {
+    if (!g_bo.stage || input_macro_busy()) return;
+    if (!g_bo.tried_ns) g_bo.tried_ns = now;
+    if (now - g_bo.tried_ns < 3000000000ull) return;
+    if (g_bo.stage == 1) {
+        uint64_t a = ldn_trade_active_ns();
+        bool searching = a && now - a < 1000000000ull && a > g_bo.tried_ns;
+        if (searching && g_bo.tries < 6) {
+            g_bo.tries++, g_bo.tried_ns = 0;
+            input_macro("300ms -\n170ms B\n500ms -\n");
+            return;
+        }
+        if (searching) {
+            g_bo.stage = 0;
+            LOG("[world] trade: couldn't stop the game's search - left to the player\n");
+            return;
+        }
+        g_bo.stage = 2, g_bo.tried_ns = now;
+        LOG("[world] trade: the game's search stopped (%d B) - out of its menu\n", g_bo.tries);
+        return;
+    }
+    // (stage 2: is its menu still open? the answer comes once its Lua runs again - none after 3 s: taken as open)
+    static const char *ask = "return tostring(UIResidentManager.__haxe_export_GetInstance():IsMenuEventExecuting())";
+    if (!g_bo.menu_job) { g_bo.menu_job = pla_script(ask), g_bo.tried_ns = now; return; }
+    char out[64] = "";
+    int r = pla_script_result(g_bo.menu_job, out, sizeof out);
+    if (r == 1 && !strcmp(out, "false")) {
+        g_bo.stage = 0, g_bo.menu_job = 0;
+        LOG("[world] trade: back in the field (%d B)\n", g_bo.b_presses);
+        return;
+    }
+    if (r == 0 && now - g_bo.tried_ns < 3000000000ull) return;
+    if (g_bo.b_presses >= 4) {
+        g_bo.stage = 0, g_bo.menu_job = 0;
+        LOG("[world] trade: its menu still open after %d B - left to the player\n", g_bo.b_presses);
+        return;
+    }
+    g_bo.b_presses++, input_macro("170ms B\n500ms -\n");
+    if (r != 0) g_bo.menu_job = pla_script(ask);  // (still waiting: the same question stands)
+    g_bo.tried_ns = now;
+}
+
+static void trade_link_frame(void) {
+    uint64_t now = plat_now_ns();
+    int st = ldn_trade_state();
+    back_out_frame(now);
+    if (!g_tl.role) return;
+    if (g_tl.script) {  // (the menu's start in the game's Lua: how it went)
+        char out[256];
+        int r = pla_script_result(g_tl.script, out, sizeof out);
+        if (r) LOG("[world] trade: the game's Link Trade %s%s%s\n", r == 1 ? "opened" : "didn't open: ", r == 1 ? "" : out, ""), g_tl.script = 0;
+        if (r == 2) {
+            trade_note("The trade couldn't open here. Try again.", 6000);
+            trade_link_end("its menu didn't open", true, false);
+            return;
+        }
+    }
+    // (the trade's menu: "Someone nearby", then the note after it - one A every 2 s until its Link Code entry has taken
+    // the code: the menu can take a while to come up, and an A before it goes nowhere)
+    if (g_kbd_auto_once[0] && !g_tl.matched && !(st & 8) && g_tl.kbd_presses < 8 && now - g_tl.kbd_ns >= 2000000000ull && !input_macro_busy()) {
+        g_tl.kbd_ns = now, g_tl.kbd_presses++;
+        input_macro("170ms A\n300ms -\n");
+    }
+    if (st & 8) g_tl.active = 1, g_tl.inactive_ns = 0;
+    else if (g_tl.active && !g_tl.inactive_ns) g_tl.inactive_ns = now;
+    if (g_tl.role == 1) {  // (our room: the other is told when it is up, again every 0.5 s, and when it closes - closed:
+        int up = st & 1;    //  again every second until linked, it is our answer too, should that be lost)
+        bool again = up ? now - g_tl.up_sent_ns >= 500000000ull : !g_tl.matched && now - g_tl.up_sent_ns >= 1000000000ull;
+        if (up != g_tl.up_sent || again) {
+            trade_link_send((uint8_t)up);
+            if (up != g_tl.up_sent) LOG("[world] trade: our room is %s t %llu\n", up ? "up" : "closed", (unsigned long long)(now / 1000000));
+            g_tl.up_sent = up, g_tl.up_sent_ns = now;
+        }
+    }
+    bool linked = (st & 6) != 0;
+    if (!linked && g_tl.linked_ns && !g_tl.matched) {
+        g_tl.dropped = 1;
+        LOG("[world] trade: the link dropped %.1f s after it was made (the game's own session over it failed)\n", (double)(now - g_tl.linked_ns) / 1e9);
+    }
+    if (!linked) g_tl.linked_ns = 0;
+    else if (!g_tl.linked_ns) g_tl.linked_ns = now;
+    if (!g_tl.matched && g_tl.linked_ns && now - g_tl.linked_ns >= 12000000000ull) {
+        g_tl.matched = 1;
+        LOG("[world] trade: linked with %016llx (%s) %.1f s after it began\n", (unsigned long long)g_tl.with,
+            g_tl.role == 1 ? "they joined our room" : "we joined their room", (double)(g_tl.linked_ns - g_tl.start_ns) / 1e9);
+    }
+    // (we joined, then the game's own session over the link failed: "No one could be found", back to the choice of who
+    // to trade with - the one who joins goes again: A past the message, A for Someone nearby, A past the note, the Link
+    // Code answers itself; up to 3 times)
+    if (g_tl.again_ns) {
+        if (st & 8) {
+            g_tl.again_ns = 0, g_tl.active = 1, g_tl.inactive_ns = 0;
+            LOG("[world] trade: the game is looking again (%d press%s)\n", g_tl.again_presses, g_tl.again_presses == 1 ? "" : "es");
+        } else if (now - g_tl.again_ns >= 3000000000ull && !input_macro_busy()) {
+            if (g_tl.again_presses >= 6) {
+                g_tl.again_ns = 0;
+                LOG("[world] trade: the game didn't start looking again\n");
+            } else {
+                g_tl.again_ns = now, g_tl.again_presses++;
+                snprintf(g_kbd_auto_once, sizeof g_kbd_auto_once, "%08u", g_tl.code);
+                input_macro("170ms A\n300ms -\n");
+            }
+            return;
+        } else return;
+    }
+    if (g_tl.role == 2 && g_tl.dropped && !g_tl.matched && g_tl.inactive_ns && now - g_tl.inactive_ns >= 1000000000ull &&
+        g_tl.retries < 3 && now - g_tl.start_ns < (uint64_t)(TRADE_LINK_S - 15) * 1000000000ull && !input_macro_busy()) {
+        g_tl.retries++, g_tl.dropped = 0, g_tl.again_presses = 1, g_tl.again_ns = now;
+        snprintf(g_kbd_auto_once, sizeof g_kbd_auto_once, "%08u", g_tl.code);
+        input_macro("170ms A\n300ms -\n");
+        trade_note("The link dropped - linking up again...", 5000);
+        LOG("[world] trade: linking up again (try %d)\n", g_tl.retries + 1);
+        return;
+    }
+    if (g_tl.inactive_ns && now - g_tl.inactive_ns >= 4000000000ull) {  // (out of Link Trade: the trade is over, or it was left)
+        if (g_tl.matched) trade_link_end("over", false, false);
+        else trade_note("The trade search ended before you linked up.", 6000), trade_link_end("search ended before it linked", true, false);
+        return;
+    }
+    if (!g_tl.matched && now - g_tl.start_ns >= (uint64_t)TRADE_LINK_S * 1000000000ull) {
+        trade_note("Couldn't link up with the other player for the trade. Back to the field - try again.", 8000);
+        trade_link_end("not linked in time", true, (st & 8) != 0);
+    }
+}
+// (role: 1 we host - we answered; 2 we join - we asked. Both go in at once; the joiner's looks wait for the host's room)
+static void trade_start(uint32_t code, int role) {
+    snprintf(g_kbd_auto_once, sizeof g_kbd_auto_once, "%08u", code);
+    memset(&g_tl, 0, sizeof g_tl);
+    g_tl.role = role, g_tl.with = g_trade_with, g_tl.code = code, g_tl.start_ns = plat_now_ns();
+    g_tl.kbd_ns = g_tl.start_ns + 500000000ull;  // (its first A 2.5 s on: the menu up)
+    g_tl.script = pla_script("UIResidentManager.__haxe_export_GetInstance():__haxe_export_StartMenuEvent(20) return 'ok'");
+    char t[128];
+    snprintf(t, sizeof t, "Trading with %s (Link Code %04u %04u)", peer_name(g_trade_with), code / 10000, code % 10000);
+    trade_note(t, 8000);
+    LOG("[world] trade: Link Code %08u (%s) t %llu\n", code, role == 1 ? "we host" : "we join", (unsigned long long)(plat_now_ns() / 1000000));
+    ldn_trade_role(role, TRADE_LINK_S + 30);
+    g_trade = 0;
+    trade_send_due(0, 1);  // (our ask's later copies: not needed now)
+}
+static void trade_link_message(uint64_t from, uint32_t code, uint8_t state) {  // ('T' 9)
+    if (g_trade == 1 && from == g_trade_with && code == g_trade_code) {
+        if (state <= 1) {  // (they host our trade - their answer itself didn't get here)
+            LOG("[world] trade: their room's word came, their answer didn't - we join\n");
+            trade_start(code, 2);
+        } else if (state == 3) {
+            g_trade = 0;
+            trade_note("The other player couldn't link up or stopped. Try again.", 6000);
+            LOG("[world] trade: they gave up before we heard their answer\n");
+            return;
+        } else if (state == 4) {
+            g_trade = 0;
+            char t[128];
+            snprintf(t, sizeof t, "%s can't trade yet - trading opens later in their story.", peer_name(from));
+            trade_note(t, 6000);
+            LOG("[world] trade: they can't trade yet (their trading post isn't open)\n");
+            return;
+        }
+    }
+    if (!g_tl.role || from != g_tl.with || code != g_tl.code) return;
+    if (state <= 1 && g_tl.role == 2) {
+        static int was;
+        ldn_trade_partner(state);
+        if (state != was) LOG("[world] trade: their room is %s t %llu\n", state ? "up" : "closed", (unsigned long long)(plat_now_ns() / 1000000));
+        was = state;
+    } else if (state == 3 && !g_tl.matched) {
+        trade_note("The other player couldn't link up or stopped. Back to the field - try again.", 8000);
+        trade_link_end("they gave up", false, (ldn_trade_state() & 8) != 0);
+    }
+}
+static void trade_message(uint64_t from, uint8_t kind, uint32_t code) {  // ('T' 3 / 4, to us)
+    if (code < 10000000u || code >= 100000000u) return;  // (a Link Code has 8 digits)
+    if (kind == 4) {
+        if (g_trade == 1 && from == g_trade_with && code == g_trade_code) trade_start(code, 2);
+        return;
+    }
+    if (g_tl.role && from == g_tl.with && code == g_tl.code) {  // (the trade we're in: they ask again - our answer didn't
+        static uint64_t at;                                        //  get there; once a second)
+        uint64_t now = plat_now_ns();
+        if (g_tl.role == 1 && now - at >= 1000000000ull) {
+            at = now;
+            trade_send_one(1, from, code);
+            LOG("[world] trade: they asked again - our answer again\n");
+        }
+        return;
+    }
+    if (g_trade == 1 && from == g_trade_with && code != g_trade_code) {  // (we asked each other at once: the lower Link Code -
+        ask_note(from, code);                                             //  its asker joins)
+        if (code < g_trade_code) {
+            LOG("[world] trade: we asked each other - theirs (code %08u) stands, we answer it\n", code);
+            g_trade_code = code;
+            trade_send(1, g_trade_with, g_trade_code);
+            trade_start(g_trade_code, 1);
+        } else if (g_tqn == 0) {
+            LOG("[world] trade: we asked each other - ours (code %08u) stands, asked again\n", g_trade_code);
+            trade_send(0, g_trade_with, g_trade_code);
+        }
+        return;
+    }
+    if (g_trade == 2 && from == g_trade_with && code == g_trade_code) return;  // (a repeat)
+    if (ask_seen(from, code)) return;  // (an ask we had and moved on from)
+    uint64_t now = plat_now_ns();
+    if (g_trade == 2 && now - g_trade_at < 10000000000ull) return;  // (a newer ask within 10 s: the first one stands)
+    if (g_tl.role) return;  // (in a trade already)
+    ask_note(from, code);
+    char t[160];
+    if (!trade_open()) {  // (our trading post isn't open yet: they're told)
+        for (int i = 0; i < 2; i++) trade_pkt(9, 4, from, code);
+        snprintf(t, sizeof t, "%s wants to trade, but trading opens later in your story.", peer_name(from));
+        trade_note(t, 8000);
+        LOG("[world] trade asked by %016llx (code %08u): our trading post isn't open yet - told them\n", (unsigned long long)from, code);
+        return;
+    }
+    g_trade = 2, g_trade_with = from, g_trade_code = code, g_trade_at = now;
+    snprintf(t, sizeof t, "%s wants to trade! Walk up to them and press A.", peer_name(from));
+    trade_note(t, 8000);
+    LOG("[world] trade asked by %016llx (code %08u)\n", (unsigned long long)from, code);
+}
+// The game thread asks (hle/pla_npc.c): their person i, in front of us now - A trades there? (and the note says so)
+int pla_world_talkable(int own) {
+    if (g_on <= 0 || !w_avail || !w_avail()) return 0;
+    extern int pla_npc_my_riding(void);
+    if (pla_npc_my_riding() || g_tl.role || g_bo.stage) return 0;
+    for (int i = 0; i < MAXPEER; i++)
+        if (g_peers[i].have && g_peers[i].own == own) {
+            g_target_own = own, g_target_ns = plat_now_ns();
+            return 1;
+        }
+    return 0;
+}
+void pla_world_talked(int own) { g_talk_req = own + 1; }
+void pla_world_trade_test(uint32_t code) { g_trade_test = (int)code; }
+
+static void trade_frame(void) {
+    uint64_t now = plat_now_ns();
+    if (g_trade_test) {  // (research: the trade's start alone - the menu, the code - no one to trade with)
+        uint32_t c = (uint32_t)g_trade_test;
+        g_trade_test = 0, g_trade_with = 0;
+        LOG("[world] trade test: Link Code %08u\n", c);
+        trade_start(c, 1);
+    }
+    trade_link_frame();
+    if (g_trade && now - g_trade_at > 120000000000ull) {  // (two minutes: forgotten)
+        if (g_trade == 1) trade_note("No answer to the trade request.", 4000);
+        LOG("[world] trade: %s %016llx forgotten after 2 minutes\n", g_trade == 1 ? "our ask of" : "the ask of", (unsigned long long)g_trade_with);
+        g_trade = 0;
+    }
+    trade_send_due(now, g_trade != 1);
+    if (g_trade == 1 && now - g_trade_ask_ns >= 2000000000ull) trade_send_one(0, g_trade_with, g_trade_code);  // (again every
+    // 2 s until they answer: a lost ask, or their answer lost)
+    // (their person in front of us: the note - what A does there)
+    Peer *by = NULL;
+    int t = g_target_own;
+    if (t >= 0 && now - g_target_ns < 250000000ull)  // (the game asks each frame while it is in front)
+        for (int i = 0; i < MAXPEER && !by; i++)
+            if (g_peers[i].have && g_peers[i].own == t) by = &g_peers[i];
+    bool theirs = by && g_trade && by->id == g_trade_with;
+    static uint64_t hint_ns;
+    bool busy = input_macro_busy() || g_tl.role || g_bo.stage;
+    if (by && !busy && now - hint_ns >= 500000000ull && now >= g_note_until) {
+        hint_ns = now;
+        char h[96];
+        const char *nm = by->name[0] ? by->name : "this player";
+        if (!trade_open()) snprintf(h, sizeof h, "Trading opens later in the story");
+        else if (theirs && g_trade == 2) snprintf(h, sizeof h, "A: accept %s's trade", nm);
+        else if (theirs && g_trade == 1) snprintf(h, sizeof h, "Trade asked: waiting for %s", by->name[0] ? nm : "them");
+        else snprintf(h, sizeof h, "A: trade with %s", nm);
+        menu_notice_for(h, 700);
+    }
+    // (A while a player's person is the one in front of us: kept from the game - it would talk to no one there, or to
+    // someone behind them - and taken as the trade's; held on until let go: a long press outlasts the menu's opening)
+    static bool was, eat;
+    bool a = (input_buttons_now() & BTN_A_BIT) != 0, press = a && !was;
+    was = a;
+    if (!a) eat = false;
+    g_input_swallow = (by && !busy) || eat ? BTN_A_BIT : 0;
+    int req = g_talk_req;
+    g_talk_req = 0;
+    if (!req && by && !busy && press) req = by->own + 1, eat = true;
+    if (!req) return;
+    by = NULL;
+    for (int i = 0; i < MAXPEER && !by; i++)
+        if (g_peers[i].have && g_peers[i].own == req - 1) by = &g_peers[i];
+    if (!by || busy) return;
+    if (!trade_open()) {
+        trade_note("Trading opens later in the story.", 4000);
+        LOG("[world] trade: A by %016llx's person - our trading post isn't open yet\n", (unsigned long long)by->id);
+        return;
+    }
+    theirs = g_trade && by->id == g_trade_with;
+    if (theirs && g_trade == 2) {
+        trade_send(1, g_trade_with, g_trade_code);
+        trade_start(g_trade_code, 1);
+    } else if (!theirs || g_trade == 0) {
+        g_trade_code = 10000000u + (uint32_t)(now / 1000 % 89999999u);
+        g_trade = 1, g_trade_with = by->id, g_trade_at = now;
+        trade_send(0, g_trade_with, g_trade_code);
+        char m[128];
+        snprintf(m, sizeof m, "Trade request sent. Waiting for %s to walk up to you and press A.", by->name[0] ? by->name : "them");
+        trade_note(m, 6000);
+        LOG("[world] trade asked of %016llx (code %08u)\n", (unsigned long long)g_trade_with, g_trade_code);
+    } else {
+        trade_send(0, g_trade_with, g_trade_code);  // (again, in case it was lost)
+    }
+}
+
 static float g_ghost_ax[6];
 static bool g_ghost_ax_ok;
 static void world_tick(uint64_t frame) {
@@ -368,6 +808,8 @@ static void world_tick(uint64_t frame) {
             w_recv = (int (*)(uint64_t *, void *, size_t))plugins_symbol("larecomp_world_recv");
             LOG("[world] shared world: %s\n", w_avail && w_avail() ? "through the online server" : "no online server (relay plugin + online_server needed)");
         } else LOG("[world] shared world: single-copy test, ourselves %.1f m ahead\n", g_self_ahead);
+        extern void pla_npc_world_talk_on(void);
+        pla_npc_world_talk_on();  // (the walk-up trade's A: the game's Talk prompt over their person)
     }
     uint64_t now = plat_now_ns();
     {   // (riding: where we are is our body - the ride Pokémon's, on the ground - not our skeleton up on the saddle; our
@@ -470,6 +912,17 @@ static void world_tick(uint64_t frame) {
                 w_send(o, (size_t)(7 + nr * 6));
             }
         }
+        {   // our name (the account's), for their walk-up trade notes - 'N' '1' u8 n, the name: on change, every 5 s
+            static uint64_t name_ms;
+            char nm[64] = "";
+            if (ms - name_ms >= 5000 && acct_signed_in(nm, sizeof nm) && nm[0]) {
+                size_t l = strlen(nm) < 31 ? strlen(nm) : 31;
+                uint8_t o[40] = {'N', '1', (uint8_t)l};
+                memcpy(o + 3, nm, l);
+                w_send(o, 3 + l);
+                name_ms = ms;
+            }
+        }
         uint8_t b[128];
         uint64_t from;
         int n;
@@ -477,6 +930,28 @@ static void world_tick(uint64_t frame) {
             if (n > 2 && b[0] == 'L' && b[1] == '1') {  // (a script message's piece / a chat line's: hle/luanet.c)
                 void luanet_heard(uint64_t from, const uint8_t *b, int n);
                 luanet_heard(from, b + 2, n - 2);
+                continue;
+            }
+            if (n >= 16 && b[0] == 'T' && b[1] == '1') {  // (the walk-up trade: asked, answered, the link's state)
+                uint32_t code;
+                uint64_t to;
+                memcpy(&code, b + 4, 4), memcpy(&to, b + 8, 8);
+                if (to != world_self_id() || !to) continue;
+                // (from a player we hear, or the one we trade with - their position may come only after this)
+                if (!peer_of(from) && from != g_trade_with && from != g_tl.with) continue;
+                if (b[2] == 3 || b[2] == 4) trade_message(from, b[2], code);
+                else if (b[2] == 9) trade_link_message(from, code, b[3]);
+                continue;
+            }
+            if (n >= 3 && b[0] == 'N' && b[1] == '1') {  // (their name)
+                Peer *p = peer_of(from);
+                int l = b[2] < 31 && 3 + b[2] <= n ? b[2] : 0;
+                if (!p || !l) continue;
+                char nm[32];
+                int k = 0;
+                for (int i = 0; i < l; i++) if (b[3 + i] >= 0x20 && b[3 + i] != 0x7f) nm[k++] = (char)b[3 + i];
+                nm[k] = 0;
+                if (strcmp(nm, p->name)) LOG("[world] player %016llx's name heard\n", (unsigned long long)from), snprintf(p->name, sizeof p->name, "%s", nm);
                 continue;
             }
             if (n >= 5 && b[0] == 'O' && b[1] == '1') {  // (an outfit: kept for when they get a person, put on theirs)
@@ -914,6 +1389,7 @@ void pla_world_frame(uint64_t frame) {  // (each game frame: warp.c's warp_frame
     g_frame = frame;
     { extern void pla_npc_frame(uint64_t); pla_npc_frame(frame); }
     world_tick(frame);
+    trade_frame();
 }
 
 int pla_world_enabled(void) {

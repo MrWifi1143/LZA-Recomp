@@ -390,6 +390,10 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
     if (g_kbd.load() != 1) was_open = false;
 }
 
+// The next name / code entry answered at once with this (runtime/hle/pla_world.c: the walk-up trade's Link Code)
+extern "C" char g_kbd_auto_once[32];
+char g_kbd_auto_once[32];
+
 // Game thread (runtime/hle/swkbd.c): show the dialog, re-present the last frame until it's answered.
 // Returns 1 confirmed (out = text, UTF-8), 0 cancelled.
 extern "C" int menu_keyboard_run(const char *initial, int max_len, const char *title, char *out, int cap) {
@@ -400,8 +404,9 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, const char *t
     input_reset();
     g_kbd = 1;
     // (test) LARECOMP_KBD_AUTO=<text>: answer at once
+    if (g_kbd_auto_once[0]) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", g_kbd_auto_once); g_kbd_auto_once[0] = 0; g_kbd = 2; }
     // (test) LARECOMP_KBD_AUTO=@: answer at once with the text it opened with (a Discord invite's Link Code)
-    if (getenv("LARECOMP_KBD_AUTO") && !strcmp(getenv("LARECOMP_KBD_AUTO"), "@")) g_kbd = 2;
+    else if (getenv("LARECOMP_KBD_AUTO") && !strcmp(getenv("LARECOMP_KBD_AUTO"), "@")) g_kbd = 2;
     // (test) LARECOMP_KBD_AUTO=/path: answer at once with that file's first line, read now (a Private Battle's passcode,
     // known only once the other copy's room is up)
     else if (getenv("LARECOMP_KBD_AUTO") && getenv("LARECOMP_KBD_AUTO")[0] == '/') {

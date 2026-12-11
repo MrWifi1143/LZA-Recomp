@@ -104,6 +104,7 @@ static volatile int g_ours;
 static volatile int g_gender = -1;  // (ours: 0 the p1 body, 1 p2; -1 not seen yet)
 
 // our people
+int pla_script(const char *code), pla_script_result(int id, char *out, int cap);  // (hle/pla_script.c)
 #define NOWN 32  // (the shared world's players' people and scripts' characters)
 typedef struct {
     int state;  // 0 free, 1 asked for, 2 made (its navigator not seen yet), 3 walking orders taken, 4 up and nobody's,
@@ -2285,11 +2286,19 @@ uint32_t pla_npc_area_tag(void) {
 int pla_npc_can_make(void) { return g_mgr && g_nent > 0; }  // (the level has placements to copy)
 
 // research: <live>/npc "make <x> <y> <z> [f]" (one of ours there), "list" (the level's entries)
+// "gscript <Lua>": that text run in the game's own Lua (hle/pla_script.c, the player's field script), its answer logged
 static void live_poll(void) {
     static const char *live = (const char *)1;
     if (live == (const char *)1) live = getenv("LARECOMP_LIVE");
     if (!live) return;
-    char p[1024], l[256];
+    static int gjob[8];
+    for (int i = 0; i < 8; i++) {
+        char out[1024];
+        int r = gjob[i] ? pla_script_result(gjob[i], out, sizeof out) : -1;
+        if (r > 0) LOG("[npc] gscript %d %s: %s\n", gjob[i], r == 1 ? "ran" : "FAILED", out);
+        if (r) gjob[i] = 0;
+    }
+    char p[1024], l[1024];
     snprintf(p, sizeof p, "%s/npc", live);
     FILE *f = fopen(p, "r");
     if (!f) return;
@@ -2342,6 +2351,12 @@ static void live_poll(void) {
             if (sscanf(l, "mount %d %d %15s", &k, &run, item_name) == 3) snprintf(g_mnt[run].joint, sizeof g_mnt[run].joint, "%s", item_name);
         }
         else if (sscanf(l, "knob %d %f", &k, &at[0]) == 2 && k >= 0 && k < 8) g_knob[k] = at[0], LOG("[npc] knob %d = %g\n", k, at[0]);
+        else if (!strncmp(l, "gscript ", 8)) {
+            l[strcspn(l, "\r\n")] = 0;
+            for (int i = 0; i < 8; i++)
+                if (!gjob[i]) { gjob[i] = pla_script(l + 8); LOG("[npc] gscript %d asked: %s\n", gjob[i], l + 8); break; }
+        }
+        else if (sscanf(l, "tradetest %d", &k) == 1) { extern void pla_world_trade_test(uint32_t); pla_world_trade_test((uint32_t)k); }
         else if (!strncmp(l, "near", 4)) { extern void pla_world_list_near(float); pla_world_list_near(25); }
         else if (!strncmp(l, "list", 4)) {
             pthread_mutex_lock(&g_lock);
@@ -2754,9 +2769,39 @@ static int talk_handle(uint64_t name) {  // (the talkable script character with 
     }
     return 0;
 }
+// The shared world's players' people (mpplayer_<k>): the game asks this for the person in front of the player only where
+// the player could talk to someone - in the field, free: not in a menu, an event, a battle - and every frame while it
+// is; hle/pla_world.c's walk-up trade (pla_world_talkable) takes that as "this player is the one A trades with now"
+// (its corner note, A kept from the game). The answer stays the game's (no trigger: no prompt) - its "A <name>" label
+// over our dressed person was the copied placement's name, drawn metres off (2026-12-10). Research LARECOMP_TRADE_PROMPT=1:
+// the game's prompt over them, its A (the fire below) the trade's.
+static volatile int g_world_talk;  // (pla_npc_world_talk_on: the hooks are in)
+int pla_world_talkable(int own);   // (hle/pla_world.c)
+void pla_world_talked(int own);
+static int world_talk_own(uint64_t name) {  // (our person of the shared world with that name hash, -1 none)
+    char nm[24];
+    for (int i = 0; i < NOWN; i++) {
+        const Own *o = &g_own[i];
+        if (o->script || o->state != 3) continue;
+        snprintf(nm, sizeof nm, "mpplayer_%d", o->k);
+        if (fnv(nm) == name) return i;
+    }
+    return -1;
+}
 static int talkq_hook(Cpu *c, uint64_t addr) {
     (void)addr;
-    if (!guest_ptr(c->x[0]) || *(const uint64_t *)(uintptr_t)c->x[0] != KIND_NPC_TALK || !g_mods_any) return 0;
+    if (!guest_ptr(c->x[0]) || *(const uint64_t *)(uintptr_t)c->x[0] != KIND_NPC_TALK) return 0;
+    if (g_world_talk) {
+        int i = world_talk_own(c->x[1]);
+        if (i >= 0) {  // (asked for the person in front of the player: noted - the game's own prompt only as research)
+            static int prompt = -1;
+            if (prompt < 0) prompt = getenv("LARECOMP_TRADE_PROMPT") && atoi(getenv("LARECOMP_TRADE_PROMPT")) > 0;
+            if (!pla_world_talkable(i) || !prompt) return 0;
+            c->x[0] = 1;
+            return 1;
+        }
+    }
+    if (!g_mods_any) return 0;
     pthread_mutex_lock(&g_mlock);
     int h = talk_handle(c->x[1]);
     pthread_mutex_unlock(&g_mlock);
@@ -2766,7 +2811,16 @@ static int talkq_hook(Cpu *c, uint64_t addr) {
 }
 static int talkf_hook(Cpu *c, uint64_t addr) {
     (void)addr;
-    if (!guest_ptr(c->x[0]) || *(const uint64_t *)(uintptr_t)c->x[0] != KIND_NPC_TALK || !g_mods_any) return 0;
+    if (!guest_ptr(c->x[0]) || *(const uint64_t *)(uintptr_t)c->x[0] != KIND_NPC_TALK) return 0;
+    if (g_world_talk) {
+        int i = world_talk_own(c->x[1]);
+        if (i >= 0 && pla_world_talkable(i)) {
+            pla_world_talked(i);
+            c->x[0] = 0;
+            return 1;
+        }
+    }
+    if (!g_mods_any) return 0;
     pthread_mutex_lock(&g_mlock);
     int h = talk_handle(c->x[1]);
     if (h && g_ntalked < 16) g_talked[g_ntalked++] = h;
@@ -2796,10 +2850,20 @@ int pla_npc_mod_talked(void) {
     return h;
 }
 
+static void talk_hooks(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    rt_register_fnhook_at(TRIG_QUERY, talkq_hook), rt_register_fnhook_at(TRIG_FIRE, talkf_hook);
+}
+void pla_npc_world_talk_on(void) {  // (hle/pla_world.c: the shared world is on - its walk-up trade)
+    talk_hooks();
+    g_world_talk = 1;
+}
 void pla_npc_api_on(void) {
     if (g_api) return;
     g_api = 1;
-    rt_register_fnhook_at(TRIG_QUERY, talkq_hook), rt_register_fnhook_at(TRIG_FIRE, talkf_hook);
+    talk_hooks();
     rt_register_fnhook_at(PLACE_NPC, place_hook);
     rt_register_fnhook_at(FACTORY_CREATE, fcreate_hook);
     rt_register_fnhook_at(NAV_POS_FN, nav_pos_hook);
