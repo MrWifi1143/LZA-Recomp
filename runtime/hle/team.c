@@ -194,6 +194,11 @@ static void tick(void) {
             if (get_str(m, (size_t)len, &k, id, sizeof id) && s1 > s0) leader_said_move(from, id, s0, s1);
         }
     }
+    if (n < 2 || lead != self) {  // (our missions' moves are only said when we lead a team: else forgotten)
+        char mid[40];
+        int f, t;
+        while (missions_moved(mid, sizeof mid, &f, &t)) {}
+    }
     if (n < 2) {  // (no team, or alone in it: nothing shared)
         pthread_mutex_lock(&g_lock);
         g_share.id[0] = 0;
@@ -202,24 +207,24 @@ static void tick(void) {
         return;
     }
     if (lead == self) {  // ---- we lead: our mission, each second; its moves, 3 times each
+        // (every mission of ours that moves on is said, not only the one shown: before 2026-12-10 only the shown one was,
+        // so a side mission the leader had taken in an earlier session - the story's mission shown - was finished
+        // without a word to the team: no step for a teammate at the same stage, no rewards)
         static uint64_t sent;
-        static char last_id[40];
-        static int last_stage, said_n, said_s0, said_s1;
-        static char said_id[40];
-        static uint64_t said_at;
+        static struct { char id[40]; int s0, s1, n; uint64_t at; } said[8];
+        char mid[40];
+        int f, t;
+        while (missions_moved(mid, sizeof mid, &f, &t)) {
+            int k = 0;
+            for (int i = 1; i < 8; i++)
+                if (said[i].n < said[k].n) k = i;  // (a free slot, else the one said most)
+            snprintf(said[k].id, sizeof said[k].id, "%s", mid), said[k].s0 = f, said[k].s1 = t, said[k].n = 3, said[k].at = 0;
+            LOG("[team] our mission %s moved on: %d -> %d (said to the team)\n", mid, f, t);
+        }
         if (now - sent >= 1000) {
             sent = now;
-            if (last_id[0]) {  // (did ours move on? 255: completed - it isn't "current" any more)
-                int st = missions_stage(last_id);
-                if (st > last_stage && last_stage >= 1) {
-                    snprintf(said_id, sizeof said_id, "%s", last_id), said_s0 = last_stage, said_s1 = st, said_n = 3, said_at = 0;
-                    LOG("[team] our mission %s moved on: %d -> %d (said to the team)\n", last_id, last_stage, st);
-                }
-                if (st >= 0) last_stage = st;
-            }
             MissionNow mn;
             if (missions_current(&mn)) {
-                if (strcmp(mn.id, last_id)) snprintf(last_id, sizeof last_id, "%s", mn.id), last_stage = mn.stage;
                 uint8_t b[200] = {'M', 1, (uint8_t)mn.stage, (uint8_t)(mn.have_xyz ? 1 : 0)};
                 memcpy(b + 4, mn.xyz, 12);
                 size_t k = put_str(b, 16, mn.map, 31);
@@ -227,12 +232,13 @@ static void tick(void) {
                 p_send(b, k);
             }
         }
-        if (said_n > 0 && now - said_at >= 1000) {
-            uint8_t b[64] = {'A', 1, (uint8_t)said_s0, (uint8_t)said_s1};
-            size_t k = put_str(b, 4, said_id, 39);
-            p_send(b, k);
-            said_n--, said_at = now;
-        }
+        for (int i = 0; i < 8; i++)
+            if (said[i].n > 0 && now - said[i].at >= 1000) {
+                uint8_t b[64] = {'A', 1, (uint8_t)said[i].s0, (uint8_t)said[i].s1};
+                size_t k = put_str(b, 4, said[i].id, 39);
+                p_send(b, k);
+                said[i].n--, said[i].at = now;
+            }
         pthread_mutex_lock(&g_lock);
         g_share.id[0] = 0;
         pthread_mutex_unlock(&g_lock);

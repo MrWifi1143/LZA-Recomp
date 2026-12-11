@@ -48,6 +48,9 @@ void missions_give_rewards(const char *id);         // the mission's rewards (it
 int missions_text(const char *id, int stage, char *title, size_t tn, char *text, size_t xn);  // 1 words found
 int missions_where(char *map, size_t n, float xyz[3]);  // our player: the level / area and position (1 known)
 void missions_frame(void);                          // (a few times a second: polls, queued work)
+// One of our missions that moved on since it was last asked (any mission, not only the current one: the leader may finish
+// a side mission it took before this session while the story's is the one shown) - 1: its id, from -> to (255 done)
+int missions_moved(char *id, size_t n, int *from, int *to);
 
 #ifdef __cplusplus
 }

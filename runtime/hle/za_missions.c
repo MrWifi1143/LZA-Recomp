@@ -53,6 +53,24 @@ static Quest *quest(const char *id) {
 }
 static uint64_t ms_now(void) { return plat_now_ns() / 1000000ull; }
 
+// ---- moves of ours (runtime/team.h missions_moved: the leader says each to the team)
+typedef struct { char id[40]; int from, to; } Moved;
+static Moved g_moved[16];
+static int g_mh, g_mt;  // (under g_lock)
+static void moved_push(const char *id, int from, int to) {
+    Moved *m = &g_moved[g_mt];
+    snprintf(m->id, sizeof m->id, "%s", id), m->from = from, m->to = to;
+    g_mt = (g_mt + 1) % 16;
+    if (g_mt == g_mh) g_mh = (g_mh + 1) % 16;  // (full: the oldest dropped)
+}
+int missions_moved(char *id, size_t n, int *from, int *to) {
+    pthread_mutex_lock(&g_lock);
+    int got = g_mh != g_mt;
+    if (got) snprintf(id, n, "%s", g_moved[g_mh].id), *from = g_moved[g_mh].from, *to = g_moved[g_mh].to, g_mh = (g_mh + 1) % 16;
+    pthread_mutex_unlock(&g_lock);
+    return got;
+}
+
 void missions_frame(void) {
     pthread_once(&g_once, load);
     static uint64_t last;
@@ -64,6 +82,7 @@ void missions_frame(void) {
         int64_t v = -1;
         if (!warp_work(g_q[i].work, 0, 0, &v)) continue;  // (the work manager not up: a loading screen, the title)
         if (g_q[i].value >= 0 && v != g_q[i].value) g_q[i].changed = now;
+        if (g_q[i].value >= 1 && v > g_q[i].value) moved_push(g_q[i].id, g_q[i].value, (int)v);  // (a step done; 255 completed)
         g_q[i].value = (int)v;
     }
     pthread_mutex_unlock(&g_lock);
@@ -139,8 +158,11 @@ void missions_give_rewards(const char *id) {
         if (sscanf(t, "money:%d", &a) == 1 && a > 0) {
             int64_t m = 0;
             int64_t after = -1;
-            if (warp_work("money", 0, 0, &m)) warp_work("money", 1, m + a, NULL), warp_work("money", 0, 0, &after);
-            LOG("[team] reward: %d money (%lld -> %lld)\n", a, (long long)m, (long long)after);
+            if (warp_work("money", 0, 0, &m)) {
+                warp_work("money", 1, m + a, NULL), warp_work("money", 0, 0, &after);
+                LOG("[team] reward: %d money (%lld -> %lld)\n", a, (long long)m, (long long)after);
+            } else
+                LOG("[team] reward: %d money NOT given - the purse can't be read safely now (hle/warp.c money_addr)\n", a);
         } else if (sscanf(t, "item:%dx%d", &a, &n) >= 1 && a > 0 && n > 0 && n < 1000) {
             char code[96];
             snprintf(code, sizeof code, "C0C062DE5AED06885.SB01A9B29CD4CC6CB(%d, %d) return 1", a, n);  // (AddItem: hle/modapi.c)
