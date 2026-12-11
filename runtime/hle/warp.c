@@ -237,11 +237,22 @@ static int g_story = -1, g_story_all;
 #define SAVE_COMPONENTS 0x700610a580ull
 #define BAG_VTABLE 0x7003d59a40ull
 #define ITEM_MAX_ID 3000
+// (2026-12-10: a teammate's money reward once read 64636192 there - the low half of a pointer into main, 0x7003da4520 -
+// and wrote the purse to 9,999,999: the entry passed the id / back-pointer checks but wasn't the plain value kind. Now
+// the entry's vtable must be the u32 value's, MONEY_ENTRY_VT, and a value over MONEY_MAX is never taken: else "not
+// there now" - no money written, the reward's items still given.)
+#define MONEY_ENTRY_VT 0x7003d5a538ull
 static uint64_t money_addr(void) {
-    uint64_t e = 0, desc = 0;
-    uint32_t id = 0, eid = 0;
+    uint64_t e = 0, desc = 0, vt = 0;
+    uint32_t id = 0, eid = 0, v = 0;
     if (!heap_read(MONEY_DESC, &id, 4) || !heap_read(MONEY_DESC + 0x10, &e, 8) || !e || !heap_read(e + 8, &eid, 4) ||
         !heap_read(e + 0x10, &desc, 8) || eid != id || desc != MONEY_DESC) return 0;
+    if (!heap_read(e, &vt, 8) || vt != MONEY_ENTRY_VT || !heap_read(e + 0x18, &v, 4) || v > MONEY_MAX) {
+        static int said;
+        if (said++ < 5) LOG("[warp] money: its entry %llx isn't the plain value now (vtable %llx, value %u) - left alone\n",
+                            (unsigned long long)e, (unsigned long long)vt, v);
+        return 0;
+    }
     return e + 0x18;
 }
 static uint64_t bag_entry(int item) {
