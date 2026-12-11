@@ -29,7 +29,7 @@ uint8_t *romfs_read_all(const char *rel, size_t *n);
 
 #define QL "Global.GetEventScriptManager():GetEventProgressManager():GetQuestListManager():GetQuestList()"
 #define MAXQ 200
-typedef struct { char id[40], cat[8]; int value, watch; uint64_t changed, seen; } Quest;
+typedef struct { char id[40], cat[8]; int value, watch, probe; uint64_t changed, seen; } Quest;
 static Quest g_q[MAXQ];
 static int g_nq;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -52,6 +52,24 @@ static Quest *quest(const char *id) {
     return NULL;
 }
 static uint64_t ms_now(void) { return plat_now_ns() / 1000000ull; }
+
+// ---- moves of ours (runtime/team.h missions_moved: the leader says each to the team)
+typedef struct { char id[40]; int from, to; } Moved;
+static Moved g_moved[16];
+static int g_mh, g_mt;  // (under g_lock)
+static void moved_push(const char *id, int from, int to) {
+    Moved *m = &g_moved[g_mt];
+    snprintf(m->id, sizeof m->id, "%s", id), m->from = from, m->to = to;
+    g_mt = (g_mt + 1) % 16;
+    if (g_mt == g_mh) g_mh = (g_mh + 1) % 16;  // (full: the oldest dropped)
+}
+int missions_moved(char *id, size_t n, int *from, int *to) {
+    pthread_mutex_lock(&g_lock);
+    int got = g_mh != g_mt;
+    if (got) snprintf(id, n, "%s", g_moved[g_mh].id), *from = g_moved[g_mh].from, *to = g_moved[g_mh].to, g_mh = (g_mh + 1) % 16;
+    pthread_mutex_unlock(&g_lock);
+    return got;
+}
 
 // Every 2 s, one job in the game's Lua: every request's progress, back as "name=v;..." - only those under way (1..254)
 // and the ones asked about (missions_stage: any value), so the answer stays under the 1 KB a job may return
@@ -76,8 +94,14 @@ void missions_frame(void) {
             const char *p = out;
             while ((p = strstr(p, k)) && p != out && p[-1] != ';') p++;
             if (p) v = atoi(p + strlen(k));
-            else if (g_q[i].watch) continue;  // (asked about but not answered: kept)
+            else if (g_q[i].watch || g_q[i].probe) continue;  // (asked about but not answered: kept)
+            else if (g_q[i].value >= 1 && g_q[i].value < 255) {  // (under way, now off the list: done (255) or taken back -
+                g_q[i].probe = 1;                                 //  its value asked for next time)
+                continue;
+            }
+            if (p) g_q[i].probe = 0;
             if (g_q[i].value >= 0 && v != g_q[i].value && !(g_q[i].value == 255 && v == 0)) g_q[i].changed = now;
+            if (g_q[i].value >= 1 && v > g_q[i].value) moved_push(g_q[i].id, g_q[i].value, v);  // (a step done; 255 completed)
             if (!(v == 0 && g_q[i].value == 255)) g_q[i].value = v;
             g_q[i].seen = now;
         }
@@ -92,7 +116,7 @@ void missions_frame(void) {
     for (int i = 0; i < g_nq && k < sizeof code - 200; i++) k += (size_t)snprintf(code + k, sizeof code - k, "\"%s\",", g_q[i].id);
     k += (size_t)snprintf(code + k, sizeof code - k, "}) do local v = l:GetProgress(FnvHash64.new(n)) if (v > 0 and v < 255) or ({");
     for (int i = 0; i < g_nq && k < sizeof code - 100; i++)
-        if (g_q[i].watch) k += (size_t)snprintf(code + k, sizeof code - k, "[\"%s\"]=1,", g_q[i].id);
+        if (g_q[i].watch || g_q[i].probe) k += (size_t)snprintf(code + k, sizeof code - k, "[\"%s\"]=1,", g_q[i].id);
     pthread_mutex_unlock(&g_lock);
     snprintf(code + k, sizeof code - k, "})[n] then r[#r + 1] = n .. \"=\" .. v end end return table.concat(r, \";\")");
     job = pla_script(code);
@@ -153,7 +177,10 @@ int missions_set_stage(const char *id, int stage) {
     LOG("[team] %s: progress -> %d (asked of the game's Lua, job %d)\n", id, stage, job);
     pthread_mutex_lock(&g_lock);
     Quest *q = quest(id);
-    if (q) q->value = stage, q->changed = ms_now();
+    if (q) {
+        if (q->value >= 1 && stage > q->value) moved_push(q->id, q->value, stage);  // (as the poll would have seen it)
+        q->value = stage, q->changed = ms_now();
+    }
     pthread_mutex_unlock(&g_lock);
     return job != 0;
 }
