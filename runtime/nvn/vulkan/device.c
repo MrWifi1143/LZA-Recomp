@@ -843,6 +843,10 @@ void backend_present(NvnTexture *t) {
     TexBackend *b = vk_tex(t, true);
     b->presented = true;
     vk_end_pass();
+    {   // (plugins drawing into the scene, plugin.h: a frame without an interface draw has their call now, eye 0's)
+        extern void vk_scene_draw_final(TexBackend *b);
+        if (!g_representing) vk_scene_draw_final(b);
+    }
     static const float black[4] = {0, 0, 0, 1};
     uint64_t t0 = SDL_GetTicksNS();
     // Frame interpolation (60 fps, exec.c vk_interp_render): the in-between image now, this frame's own half a frame
