@@ -238,19 +238,23 @@ void rt_restart_process(int to_launcher) {
     CloseHandle(pi.hProcess);
 #else
     char *av[66], self[4096];
-    ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);  // (the program's own path: execv of /proc/self/exe
-    if (sl > 0) self[sl] = 0;                                        // would name the new process "exe")
-    else snprintf(self, sizeof self, "%s", g_argv[0]);
-    av[0] = g_argv[0];
+    // (the program's own path - plat_exe_path: under the Linux release's launcher /proc/self/exe is its bundled loader,
+    // lib/ld-linux-x86-64.so.2, and the program comes from LARECOMP_SELF; plat_exec then starts it through that loader
+    // again. execv of /proc/self/exe itself would name the new process "exe".)
+    if (!plat_exe_path(self, sizeof self)) snprintf(self, sizeof self, "%s", g_argv[0]);
+    av[0] = self;
     // (an AppImage: the AppImage file again - this program's path is inside its mount, gone once this one exits, and
     // an update (runtime/update.c) has put the new version in the AppImage's place)
     const char *appimage = getenv("APPIMAGE");
-    if (appimage && *appimage) snprintf(self, sizeof self, "%s", appimage), av[0] = self;
+    bool in_appimage = appimage && *appimage;
+    if (in_appimage) snprintf(self, sizeof self, "%s", appimage);
     for (int i = 0; i < n; i++) av[i + 1] = (char *)args[i];
     av[n + 1] = NULL;
     pid_t pid = fork();
     if (pid == 0) {  // (a new process: this one's GPU device, audio and files close with it)
-        execv(self, av);
+        if (in_appimage) execv(self, av);
+        else plat_exec(av);  // (through the bundled loader when this one was started through it)
+        av[0] = g_argv[0];
         execvp(g_argv[0], av);
         _exit(127);
     }
