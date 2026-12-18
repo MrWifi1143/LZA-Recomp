@@ -5236,25 +5236,28 @@ static void ui_extend_edges(VkCommandBuffer cb, int sides, const float img_x[2],
 // (vk_scene_draw_final). The scene's depth: the depth target most of the frame's depth-tested draws with a color target
 // of the same size went to (at least half the presented image's size: not a shadow map, not a reduced copy).
 // LARECOMP_SCENE_LOG=1: each call logged for the first frames (where, the images).
-static struct { NvnTexture *t; uint32_t n; } sd_cand[4];
+static struct { NvnTexture *t; uint32_t n, last, color; bool exact; } sd_cand[4];  // (draws, the last one's number, its color
+// target's format; exact: the presented image's size - the scene's own)
+static uint32_t sd_seq;  // (the frame's counted draws so far)
 static bool sd_done;
 static int sd_log = -1;
-static void sd_begin(void) { memset(sd_cand, 0, sizeof sd_cand); sd_done = false; }
-static void sd_count(NvnTexture *d) {
+static void sd_begin(void) { memset(sd_cand, 0, sizeof sd_cand); sd_done = false; sd_seq = 0; }
+static void sd_count(NvnTexture *d, NvnTexture *c, bool exact) {
     int k = 0, low = 0;
     while (k < 4 && sd_cand[k].t && sd_cand[k].t != d) k++;
     if (k == 4) {  // (the table full: the one with fewest draws gives way)
         for (int i = 1; i < 4; i++) if (sd_cand[i].n < sd_cand[low].n) low = i;
         k = low, sd_cand[k].t = d, sd_cand[k].n = 0;
     }
-    sd_cand[k].t = d, sd_cand[k].n++;
+    sd_cand[k].t = d, sd_cand[k].n++, sd_cand[k].last = ++sd_seq, sd_cand[k].color = c ? c->format : 0, sd_cand[k].exact = exact;
 }
 static void sd_call(TexBackend *cb_, const char *where) {
     if (sd_done || (ip_replaying && !st_on())) return;  // (frame interpolation's in-between image: not a frame of its own)
     sd_done = true;
     if (!cb_ || !cb_->image || !(cb_->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || cb_->samples > 1) return;
     int best = -1;
-    for (int i = 0; i < 4; i++) if (sd_cand[i].t && (best < 0 || sd_cand[i].n > sd_cand[best].n)) best = i;
+    for (int i = 0; i < 4; i++)  // (the scene's size first - any draw into it counted -, then the most draws)
+        if (sd_cand[i].t && (best < 0 || sd_cand[i].exact > sd_cand[best].exact || (sd_cand[i].exact == sd_cand[best].exact && sd_cand[i].n > sd_cand[best].n))) best = i;
     TexBackend *db = best >= 0 ? sd_cand[best].t->backend : NULL;
     if (db && (!db->image || !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->samples > 1)) db = NULL;
     vk_end_pass();
@@ -5278,6 +5281,12 @@ static void sd_call(TexBackend *cb_, const char *where) {
             (unsigned long long)s.present, s.eye, where, s.color_w, s.color_h, (int)s.color_format, s.depth_w, s.depth_h,
             (int)s.depth_format, db ? (unsigned)db->usage : 0, best >= 0 ? sd_cand[best].n : 0,
             (sd_cand[0].t != NULL) + (sd_cand[1].t != NULL) + (sd_cand[2].t != NULL) + (sd_cand[3].t != NULL));
+    if (sd_log && (nlog < 41 || nlog % 600 == 1))
+        for (int i = 0; i < 4; i++)
+            if (sd_cand[i].t)
+                LOG("[scene]   candidate %d%s: %ux%u fmt %#x%s, %u draws, last #%u of %u, color fmt %#x\n", i, i == best ? " (chosen)" : "",
+                    sd_cand[i].t->width, sd_cand[i].t->height, sd_cand[i].t->format, sd_cand[i].exact ? " (the image's size)" : "",
+                    sd_cand[i].n, sd_cand[i].last, sd_seq, sd_cand[i].color);
     if (s.color_view) plugins_scene_draw(&s);
     vk_full_barrier(cb);
     dyn_defaults(cb);  // (what the plugin set: draw_'s state cache starts over)
@@ -5431,8 +5440,16 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     if (g_plugins_scene) {  // (plugins drawing into the scene: the scene's depth counted; the interface's first draw - their call)
         NvnTexture *c0 = st.rt.ncolor ? st.rt.color[0] : NULL, *d = st.rt.depth;
-        if (d && st.ds[0] && c0 && c0->width == d->width && c0->height == d->height && d->width * 2 >= st_pres_w && d->height * 2 >= st_pres_h)
-            sd_count(d);
+        // (the scene's depth: a depth target of the presented image's size - in the game's units, the size the game draws its
+        // scene at - with every depth-tested draw into it counted, those with no color target too: Z-A's lobby draws its
+        // scene's geometry into the depth with color slot 0 unused, and the old rule below - a color target of the depth's
+        // size, half the image or more - picked a target of a few draws there; in the eye's near-square shape a square
+        // shadow map passed it too. The old rule stays as the fallback for a depth of another size.)
+        bool exact = d && d->width == st_pres_w && d->height == st_pres_h;
+        if (d && st.ds[0] && exact)
+            sd_count(d, c0, true);
+        else if (d && st.ds[0] && c0 && c0->width == d->width && c0->height == d->height && d->width * 2 >= st_pres_w && d->height * 2 >= st_pres_h)
+            sd_count(d, c0, false);
         else if (!sd_done && c0 && !(d && st.ds[0]) && (st.color_state[0] & 1) && st.program->stages[1].code_addr &&
                  renderer_texture_presented(c0)) {
             bool reads = false;  // (a rendered image half the target's size or more read: a composite, a post pass)
