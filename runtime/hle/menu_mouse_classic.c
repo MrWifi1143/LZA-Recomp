@@ -53,7 +53,7 @@ uint64_t renderer_game_frame(void);
 bool input_menu_pointer(int32_t *x, int32_t *y, uint32_t *moves, int *clicks, int *rclicks, int *wheel);
 
 
-enum { BTN_A = 0, BTN_B = 1, BTN_L = 6, BTN_R = 7, BTN_LEFT = 12, BTN_UP = 13, BTN_RIGHT = 14, BTN_DOWN = 15 };
+enum { BTN_A = 0, BTN_B = 1, BTN_L = 6, BTN_R = 7, BTN_ZL = 8, BTN_ZR = 9, BTN_LEFT = 12, BTN_UP = 13, BTN_RIGHT = 14, BTN_DOWN = 15 };
 
 typedef struct {
     uint64_t vt, link[2], parent, children[2];
@@ -337,6 +337,92 @@ static int tab_presses(float x, float y) {
     }
     return 0;
 }
+// ------------------------------------------------------------------ tab bars
+// A menu's tabs, clicked: the presses that switch them (L / R or ZL / ZR) one at a time towards the clicked tab, each
+// after the last has landed, until it is the selected one (a locked tab the game skips doesn't throw a count off).
+// Each bar by its panes: its tabs (name prefix, their parent's name), the pane shown on the selected one, the presses,
+// and the arrows at its ends (a click there: one press).
+typedef struct { const char *tab, *parent, *selected; int left, right; const char *larrow, *rarrow; } TabBar;
+static const TabBar k_bars[] = {
+    // Arceus's menu: Satchel / Trainer card / Online / Settings..., ZL / ZR (each "L_menu_0n" in "N_menu_0n": its
+    // "N_select_01" is shown on the selected one)
+    {"L_menu_0", "N_menu_0", "N_select_01", BTN_ZL, BTN_ZR, NULL, NULL},
+    // Arceus's pages within one (Satchel: Everyday items / Key items), L / R ("L_tab_disp_0n": "N_selected_00")
+    {"L_tab_disp_0", "N_tab_scale_00", "N_selected_00", BTN_L, BTN_R, "L_cursor_l_00", "L_cursor_r_00"},
+    // Z-A's Satchel pockets (Medicines / Key Items...), L / R ("L_icon_0n" in "A_alignment_00": the selected one's title
+    // balloon "N_title_00")
+    {"L_icon_0", "A_alignment_00", "N_title_00", BTN_L, BTN_R, NULL, NULL},
+};
+#define NBARS (int)(sizeof k_bars / sizeof k_bars[0])
+static bool lit(const Pane *p) { return p && (p->flag & 1) && p->galpha; }  // (itself drawn, not faded)
+static bool under(const Pane *p, const Pane *top) {
+    for (int i = 0; p && i < 12; i++, p = parent_of(p)) if (p == top) return true;
+    return false;
+}
+// The bar's tabs on screen, left to right (up to 12), and which is selected (-1: none seen)
+static int bar_tabs(const TabBar *b, const Pane **t, int *selected) {
+    const uint64_t *list = g_list;
+    int n = g_nlist, nt = 0;
+    *selected = -1;
+    for (int i = 0; i < n && nt < 12; i++) {
+        if (!pane_ok(list[i])) continue;
+        const Pane *p = (const Pane *)(uintptr_t)list[i], *up = parent_of(p);
+        if (strncmp(p->name, b->tab, strlen(b->tab)) || !up || strncmp(up->name, b->parent, strlen(b->parent)) || !shown(p)) continue;
+        bool dup = false;
+        for (int k = 0; k < nt; k++) dup |= t[k] == p;
+        if (!dup) t[nt++] = p;
+    }
+    for (int i = 0; i < nt; i++)
+        for (int j = i + 1; j < nt; j++)
+            if (t[j]->m[3] < t[i]->m[3]) { const Pane *k = t[i]; t[i] = t[j], t[j] = k; }
+    for (int i = 0; i < n && *selected < 0; i++) {
+        if (!pane_ok(list[i])) continue;
+        const Pane *p = (const Pane *)(uintptr_t)list[i];
+        if (strcmp(p->name, b->selected) || !lit(p)) continue;
+        for (int k = 0; k < nt; k++) if (under(p, t[k])) { *selected = k; break; }
+    }
+    return nt;
+}
+static struct { int bar, target, tries; } g_tabgo = {-1, 0, 0};
+static int g_tab_step;  // (an arrow clicked: one press, + right / - left, on the bar g_tab_step_bar)
+static int g_tab_step_bar;
+// A click on a tab (or a bar's arrow): true when it was one
+static bool tab_click(float x, float y) {
+    for (int b = 0; b < NBARS; b++) {
+        const Pane *t[12];
+        int sel, nt = bar_tabs(&k_bars[b], t, &sel);
+        if (nt < 2) continue;
+        // (the nearest of the tabs under it: Z-A's pocket icons are parts far wider than their spacing - each click was
+        // on the first)
+        int hit = -1;
+        float hd = 1e30f;
+        for (int i = 0; i < nt; i++) {
+            float cx, cy, hw, hh;
+            pane_rect(t[i], &cx, &cy, &hw, &hh);
+            if (fabsf(x - cx) > hw || fabsf(y - cy) > hh) continue;
+            float d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+            if (d < hd) hd = d, hit = i;
+        }
+        if (hit >= 0) {
+            if (hit != sel) g_tabgo.bar = b, g_tabgo.target = hit, g_tabgo.tries = 0;
+            if (getenv("LARECOMP_MENU_MOUSE_LOG")) LOG("[menumouse] tab %d of %d clicked (bar %d, selected %d)\n", hit, nt, b, sel);
+            return true;
+        }
+        for (int a = 0; a < 2; a++) {  // (the arrows at its ends)
+            const char *nm = a ? k_bars[b].rarrow : k_bars[b].larrow;
+            for (int i = 0; nm && i < g_nlist; i++) {
+                if (!pane_ok(g_list[i])) continue;
+                const Pane *p = (const Pane *)(uintptr_t)g_list[i];
+                if (strcmp(p->name, nm) || !shown(p)) continue;
+                float cx, cy, hw, hh;
+                pane_rect(p, &cx, &cy, &hw, &hh);
+                if (fabsf(x - cx) <= hw && fabsf(y - cy) <= hh) { g_tab_step = a ? 1 : -1, g_tab_step_bar = b; return true; }
+            }
+        }
+    }
+    return false;
+}
+
 // (Arceus: its rows by their panes alone - choices "N_switch_3_0n", the chosen one with a "W_base_select_" shown;
 // a slider's track "W_slider_gauge_back_00" and fill "W_slider_gauge_00", stepped to where it was clicked)
 #define VALUE_NONE 1000000  // (a value's row clicked off its values: nothing - A there may leave the screen)
@@ -491,8 +577,17 @@ uint64_t menu_mouse_buttons(Cpu *c) {
     bool up = f - g_menu_seen < 10;                                    // buttons, a dialogue, a cutscene)
     atomic_store(&g_menu_up, up);
     static uint64_t buttons_seen;
-    if (g_nitems) buttons_seen = f;
-    atomic_store(&g_buttons_up, g_nitems || f - buttons_seen < 10);
+    // (a page without buttons of its own in a menu with tabs - Arceus's Save / Trainer card page - is the menu too: the
+    // mouse stays the pointer there, for its tabs; the window held it, and its left / right button were ZR / ZL on that
+    // page only: one switch, then the next page's pointer took them and the tabs couldn't be switched back)
+    bool tabs = false;
+    for (int b = 0; b < NBARS && !tabs && !g_nitems && up; b++) {
+        const Pane *t[12];
+        int sel;
+        tabs = bar_tabs(&k_bars[b], t, &sel) >= 2;
+    }
+    if (g_nitems || tabs) buttons_seen = f;
+    atomic_store(&g_buttons_up, g_nitems || tabs || f - buttons_seen < 10);
     int32_t px, py;
     uint32_t moves;
     int clicks, rclicks, wheel;
@@ -504,6 +599,7 @@ uint64_t menu_mouse_buttons(Cpu *c) {
             px, py, moves, clicks, rclicks, wheel, g_nitems, selected_item(), (const void *)g_target, (unsigned long long)g_press_bit);
     if (!have || !up) {
         g_target = NULL, g_press_bit = 0, g_queue_a = g_queue_b = g_queue_wheel = g_queue_value = g_queue_tab = 0;
+        g_tabgo.bar = -1, g_tab_step = 0;
         g_seek.part = NULL, g_walk.on = false;
         return out = 0;
     }
@@ -531,8 +627,8 @@ uint64_t menu_mouse_buttons(Cpu *c) {
     } else if (moved && g_target && !g_target_a && walk_to(sel, hov, false, x, y)) {}
     if (clicks > 0 && hov >= 0 && !walk_to(sel, hov, true, x, y))
         g_target = g_items[hov].anchor, g_target_a = true, g_steps = 0, g_click_x = x, g_click_y = y, g_target_y = g_items[hov].ay;
-    if (clicks > 0 && !g_nitems) g_queue_a += clicks;  // (no buttons: a click is A)
-    if (clicks > 0 && g_nitems && hov < 0) g_queue_tab += tab_presses(x, y);
+    if (clicks > 0 && !g_nitems && !tab_click(x, y)) g_queue_a += clicks;  // (no buttons: a click is A - not on a tab)
+    if (clicks > 0 && g_nitems && hov < 0 && !tab_click(x, y)) g_queue_tab += tab_presses(x, y);
     g_queue_b += rclicks, g_queue_wheel += wheel;
 
     if (g_press_bit && f < g_press_until) return out = g_press_bit;  // (held)
@@ -554,6 +650,24 @@ uint64_t menu_mouse_buttons(Cpu *c) {
         g_queue_wheel += down ? 1 : -1;
         g_target = NULL, press(down ? BTN_DOWN : BTN_UP, f);
         return out = g_press_bit;
+    }
+    if (g_tab_step) {  // (a bar's arrow: one press)
+        int bit = g_tab_step > 0 ? k_bars[g_tab_step_bar].right : k_bars[g_tab_step_bar].left;
+        g_tab_step = 0, g_target = NULL;
+        g_press_bit = 1ull << bit, g_press_until = f + 3, g_wait_until = f + 24, g_value_press = true;
+        return out = g_press_bit;
+    }
+    if (g_tabgo.bar >= 0) {  // (a tab clicked: one press towards it at a time, until it's the selected one)
+        const Pane *t[12];
+        int tsel, nt = bar_tabs(&k_bars[g_tabgo.bar], t, &tsel);
+        if (nt < 2 || tsel < 0 || tsel == g_tabgo.target || g_tabgo.tries++ >= 8) {
+            g_tabgo.bar = -1;
+        } else {
+            int bit = g_tabgo.target > tsel ? k_bars[g_tabgo.bar].right : k_bars[g_tabgo.bar].left;
+            g_target = NULL;
+            g_press_bit = 1ull << bit, g_press_until = f + 3, g_wait_until = f + 24, g_value_press = true;
+            return out = g_press_bit;
+        }
     }
     if ((g_queue_value || g_queue_tab || g_seek.part) && still < 6) return out = 0;  // (a value: once the cursor settled)
     if (g_queue_value || g_queue_tab) {

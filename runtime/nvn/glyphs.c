@@ -138,11 +138,21 @@ static int effective_family(void) {
     if (m == PROMPTS_KEYBOARD) return FAMILY_KEYBOARD;
     return input_last_was_kbm() ? FAMILY_KEYBOARD : input_pad_family();
 }
+// The keyboard's key for Switch input `slot` now. In a game menu with buttons the mouse is the pointer (its left
+// button clicks, the right one goes back: runtime/hle/input.c), so an input bound to a mouse button can't be pressed
+// with it there: its fixed second key is what does it (ZL / ZR: 1 / 3) - the tabs' prompt showed the mouse buttons,
+// and they only switched on a page without buttons. (The experimental pointer has its own menu keys: g_bind_menu.)
+bool menu_mouse_buttons_up(void);  // (runtime/hle/menu_mouse_pick.c)
+static int key_for(int slot) {
+    if (g_bind_in_menu) return g_bind_menu[slot] ? g_bind_menu[slot] : g_bind_key2[slot];
+    int k = g_bind_key[slot];
+    if (k > BIND_MOUSE_BASE && g_bind_key2[slot] && menu_mouse_buttons_up()) return g_bind_key2[slot];
+    return k ? k : g_bind_key2[slot];
+}
 // what drives Switch input `slot` in that family: a controller button, or a key / mouse button (its first binding)
 static bool wanted_label(int fam, int slot, Label *o) {
     if (fam != FAMILY_KEYBOARD) return label_of(fam, bind_prompt_host(slot), o);
-    const int16_t *t = g_bind_in_menu ? g_bind_menu : g_bind_key;  // (in the game's menus: its menu keys)
-    return key_label(t[slot] ? t[slot] : g_bind_key2[slot], o);
+    return key_label(key_for(slot), o);
 }
 
 // ---- the generation: changes whenever an icon would be drawn differently (the setting, the controller, a remap)
@@ -151,7 +161,7 @@ static uint64_t g_sig;
 uint32_t glyphs_generation(void) {
     int fam = effective_family();
     uint64_t s = (uint64_t)fam + 7;
-    for (int i = 0; i < BIND_PAD_COUNT; i++) s = s * 131 + (uint64_t)((fam == FAMILY_KEYBOARD ? (g_bind_in_menu ? g_bind_menu[i] : g_bind_key[i]) : bind_prompt_host(i)) + 3);
+    for (int i = 0; i < BIND_PAD_COUNT; i++) s = s * 131 + (uint64_t)((fam == FAMILY_KEYBOARD ? key_for(i) : bind_prompt_host(i)) + 3);
     if (s != g_sig) {
         if (g_sig) g_gen++;
         g_sig = s;
