@@ -26,6 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <string>
 #include <vector>
@@ -464,17 +467,104 @@ static void controller_section(void) {
 // ------------------------------------------------------------------ file dialogs (SDL calls back on any thread)
 static pthread_mutex_t g_pick_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_pick_game[1024], g_pick_mod[1024];
+// Linux: SDL asks the desktop portal, and only falls back to zenity when there is no portal at all. A portal without a
+// working file chooser (niri, some tiling setups: the GNOME portal's chooser is the file manager - nothing opened, or
+// the open file manager crashed) left the button dead. A failed dialog (SDL calls back with no list: an error) runs
+// zenity / kdialog ourselves, and the game's folder can also be typed in (pick_path_row).
+static bool g_pick_ext_on;  // (zenity / kdialog running)
+static bool g_pick_failed;  // (the system's dialog failed and no other picker was there: the typed path is the way)
+#if defined(__linux__)
+static bool on_path(const char *prog) {
+    const char *path = getenv("PATH");
+    char buf[1024];
+    for (const char *p = path ? path : "/usr/bin:/bin"; *p;) {
+        const char *e = strchr(p, ':');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n && n < 900) {
+            snprintf(buf, sizeof buf, "%.*s/%s", (int)n, p, prog);
+            if (access(buf, X_OK) == 0) return true;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    return false;
+}
+struct ExtPick { char *dst; bool folder; };
+static void *ext_pick_thread(void *arg) {
+    ExtPick *x = (ExtPick *)arg;
+    const char *cmd = on_path("zenity") ? (x->folder ? "zenity --file-selection --directory 2>/dev/null"
+                                                     : "zenity --file-selection --file-filter='*.zip *.7z *.rar *.dll *.so *.lua' --file-filter='*' 2>/dev/null")
+                                        : (x->folder ? "kdialog --getexistingdirectory \"$HOME\" 2>/dev/null"
+                                                     : "kdialog --getopenfilename \"$HOME\" 2>/dev/null");
+    char line[1024] = "";
+    FILE *f = popen(cmd, "r");
+    if (f) {
+        if (!fgets(line, sizeof line, f)) line[0] = 0;
+        pclose(f);
+    } else {
+        g_pick_failed = true;
+    }
+    line[strcspn(line, "\r\n")] = 0;
+    if (line[0]) {
+        pthread_mutex_lock(&g_pick_lock);
+        snprintf(x->dst, 1024, "%s", line);
+        pthread_mutex_unlock(&g_pick_lock);
+    }
+    g_pick_ext_on = false;
+    delete x;
+    return NULL;
+}
+static void ext_pick(char *dst, bool folder) {
+    if (g_pick_ext_on) return;
+    if (!on_path("zenity") && !on_path("kdialog")) { g_pick_failed = true; return; }
+    fprintf(stderr, "[launcher] the system's file dialog failed (%s): %s\n", SDL_GetError(), on_path("zenity") ? "zenity" : "kdialog");
+    g_pick_ext_on = true;
+    pthread_t t;
+    if (pthread_create(&t, NULL, ext_pick_thread, new ExtPick{dst, folder}) == 0) pthread_detach(t);
+    else g_pick_ext_on = false, g_pick_failed = true;
+}
+#else
+static void ext_pick(char *, bool) { g_pick_failed = true; }
+#endif
 static void SDLCALL picked_game(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    if (!files) { ext_pick(g_pick_game, true); return; }  // (an error, not a cancel: another picker)
+    if (!files[0]) return;
     pthread_mutex_lock(&g_pick_lock);
     snprintf(g_pick_game, sizeof g_pick_game, "%s", files[0]);
     pthread_mutex_unlock(&g_pick_lock);
 }
 static void SDLCALL picked_mod(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    if (!files) { ext_pick(g_pick_mod, false); return; }
+    if (!files[0]) return;
     pthread_mutex_lock(&g_pick_lock);
     snprintf(g_pick_mod, sizeof g_pick_mod, "%s", files[0]);
     pthread_mutex_unlock(&g_pick_lock);
+}
+// The game's folder typed in (Linux, where the system's dialog may not open; ~ is the home folder)
+static void pick_path_row(void) {
+#if defined(__linux__)
+    static char typed[1024];
+    if (g_pick_failed)
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", T("No folder picker opened on this desktop: type the folder's path below.",
+                                                                   "Nenhum seletor de pastas abriu nesta área de trabalho: digite o caminho da pasta abaixo."));
+    else
+        ImGui::TextDisabled("%s", T("Nothing opens? Type the folder's path:", "Nada abre? Digite o caminho da pasta:"));
+    ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Use  ").x - ImGui::GetStyle().FramePadding.x * 4 - 40);
+    bool enter = ImGui::InputTextWithHint("##typedpath", "~/Games/...", typed, sizeof typed, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if ((ImGui::Button(T("Use", "Usar")) || enter) && typed[0]) {
+        char full[1024];
+        const char *home = getenv("HOME");
+        if (typed[0] == '~' && home) snprintf(full, sizeof full, "%s%s", home, typed + 1);
+        else snprintf(full, sizeof full, "%s", typed);
+        size_t n = strlen(full);
+        while (n > 1 && full[n - 1] == '/') full[--n] = 0;
+        pthread_mutex_lock(&g_pick_lock);
+        snprintf(g_pick_game, sizeof g_pick_game, "%s", full);
+        pthread_mutex_unlock(&g_pick_lock);
+        g_pick_failed = false;
+    }
+#endif
 }
 // The Mods page's helpers: what a plugin is, a folder deleted, a folder opened, a plugin file added
 static const char *plugin_title(const char *file) {
@@ -639,6 +729,7 @@ static void game_files_section(SDL_Window *win) {
                            name ? name : "Legends: Arceus");
         ImGui::SameLine();
         if (ImGui::SmallButton(T("Change...", "Trocar..."))) SDL_ShowOpenFolderDialog(picked_game, NULL, win, NULL, false);
+        if (g_pick_failed) pick_path_row();
         if (st < SETUP_FAIL_NOT_FOUND) return;  // (a failed change: why, below - the game files set up before still play)
     }
     // (game files set up by an earlier release from another Arceus version: asked for again, as a failed setup would)
@@ -710,6 +801,7 @@ static void game_files_section(SDL_Window *win) {
     }
     if (!ready && ImGui::Button(T("Select game folder...", "Selecionar pasta do jogo..."), ImVec2(-FLT_MIN, 0)))
         SDL_ShowOpenFolderDialog(picked_game, NULL, win, NULL, false);
+    if (!ready) pick_path_row();
 }
 
 // ------------------------------------------------------------------ the launcher's look
