@@ -13,7 +13,10 @@ TOOL=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 S=$L/dist/LZA-Recomp-$TAG A=$L/dist/appdir-$TAG
 [ -x "$S/lasrecomp" ] || { echo "no $S: run tools/linux/make_tar.sh first"; exit 1; }
 rm -rf "$A" && cp -a "$S" "$A"
-rm -f "$A/$NAME"  # (the folder release's launcher: AppRun takes its place)
+# the folder release's launcher, replaced by a call to AppRun: RecompLauncher unpacks the AppImage and starts the name
+# in recomplauncher.json (ZARecomp / PLARecomp) - "Its setup program is missing" when only AppRun was there
+printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/AppRun" "$@"\n' > "$A/$NAME"
+chmod +x "$A/$NAME"
 
 cat > "$A/AppRun" <<EOF
 #!/bin/sh
