@@ -519,7 +519,36 @@ static int scene60_hook(Cpu *c, uint64_t addr) {
     if (!g_move_fps && legends_set_fps(60)) g_move_fps = g_settings.fps, LOG("[za] scripted scene: 60 fps for now\n");
     return 0;
 }
+// Ladders above 60 fps: at 120 fps the player climbed to the top (10.1 m on the ladder by the Vert district's alley,
+// -721.6 0 -885.3), stood there half a second and fell back down - the step off at the top (the game's LadderEnd)
+// never moved them; at 60 fps it lifts them onto the roof (11.6 m). Measured 2026-12-19 with the reporter's save (Discord
+// 1581242728552071209). Until that step is found, a climb runs at 60 fps: the player's body going straight up or down
+// (x and z unchanged to a tenth of a millimetre, y by 3 mm to 15 cm a frame) for 6 frames in a row, and 3 s after the last
+// such frame - the step at the top comes right after the climb. LARECOMP_ZA_LADDER60=0: off.
+bool warp_player_now(float pos[3], float *yaw);  // (hle/warp.c)
+void warp_follow_player(void);
+static void ladder60(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("LARECOMP_ZA_LADDER60") && atoi(getenv("LARECOMP_ZA_LADDER60")) == 0);
+    if (!on || (g_settings.fps <= 60 && !g_move_fps)) return;
+    warp_follow_player();  // (the bodies' steps watched from now on: hle/warp.c)
+    static float last[3];
+    static bool have;
+    static int run;
+    float p[3];
+    if (!warp_player_now(p, NULL)) { have = false, run = 0; return; }
+    float dx = p[0] - last[0], dy = p[1] - last[1], dz = p[2] - last[2];
+    bool climb = have && fabsf(dx) < 1e-4f && fabsf(dz) < 1e-4f && fabsf(dy) > 0.003f && fabsf(dy) < 0.15f;
+    memcpy(last, p, sizeof last), have = true;
+    run = climb ? run + 1 : 0;
+    if (run < 6) return;
+    uint64_t until = plat_now_ns() + 3000000000ull;
+    if (until > atomic_load(&g_move_until)) atomic_store(&g_move_until, until);
+    if (!g_move_fps && g_settings.fps > 60 && legends_set_fps(60)) g_move_fps = g_settings.fps, LOG("[za] ladder: 60 fps for now\n");
+}
+
 void za_fixes_present(void) {  // (each present: za_options_present)
+    ladder60();
     if (g_move_fps && plat_now_ns() > atomic_load(&g_move_until)) {
         int f = g_move_fps;
         g_move_fps = 0;
