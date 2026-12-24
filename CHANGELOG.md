@@ -3,8 +3,34 @@
 Releases are tagged per game: `LegendsA-v*` (PL:A Recomp, branch `LegendsA`) and `LegendsZA-v*` (PL:Z-A Recomp,
 branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
+## 2026-12-24: LegendsA-v1.5.1
 
-## Unreleased (branch `LegendsA`)
+Previous release: LegendsA-v1.5.0. Game version: Pokemon Legends: Arceus 1.1.1. A hotfix release. Same game code as 1.3.0, so nothing
+is rebuilt on start.
+
+- Linux: no crash right after PLAY (signal 11 accessing 0x38) on PCs with Debian's / Ubuntu's Droid Sans Fallback font,
+  whatever the graphics card and language: that font has no Latin letters, and the game's font engine needs a "?" in
+  every font. Reported on GitHub (#14) and Discord.
+- No text, characters or Pokémon on NVIDIA cards in PCs with little memory (seen on an RTX 2050 laptop with 8 GB of RAM):
+  the game's memory was shared with the GPU in one 3.8 GB piece, which the driver refused; it's now shared in 64 MB parts
+  as they're used, as on integrated GPUs. The log says "OUT OF GRAPHICS MEMORY" when sharing it fails. Reported on
+  Discord.
+- Heavy Balls (and Pokémon caught in one) can be thrown above 72 fps: a throw had 20 updates to reach its release point,
+  which a heavy item's slower throw missed at high frame rates (the animation played, no ball came out). The throw's
+  timers now count time as at 30 fps. Reported on GitHub (#6).
+- RecompLauncher can install and start the game again: its recomplauncher.json didn't fit the launcher's schema, so the
+  launcher skipped the whole file. On Linux it starts and sets up the AppImage. Under the launcher the game no longer
+  looks for updates itself (the launcher brings them), and the setup step says so and stops at once when the same game
+  files are already set up, or rebuilds only the game code. A .nup can be picked (no keys needed). By Xarishark (GitHub
+  pull requests #8, #10 and #12).
+  On Linux, settings, saves and logs are now in the launcher's own data folder for the game (recompdata in the game's
+  folder). Played through the launcher on Linux before: the old folder ~/.local/share/plarecomp is left as it is - move its
+  save folder into recompdata yourself. The AppImage started without the launcher and Windows are unchanged.
+
+## 2026-12-19: LegendsA-v1.5.0
+
+Previous release: LegendsA-v1.4.0. Game version: Pokemon Legends: Arceus 1.1.1. Same game code as 1.3.0, so nothing
+is rebuilt on start.
 
 - Modding with Legends Studio (released alongside, 0.50.0-alpha): the Lua mod API (mods' scripts: people, Pokémon,
   items, time, talk prompts, speech bubbles, overlay drawing and menus, keys and mouse, sounds, storage that follows the
@@ -20,12 +46,6 @@ branch `LegendsZA`). The Windows zips hold no game files and no game code.
   game). The AppImage keeps a PLARecomp entry, so RecompLauncher can set it up ("Its setup program is
   missing"). Select game folder works without a desktop portal's file chooser (niri and other tiling setups): zenity /
   kdialog are used, or the folder's path can be typed in. Reported on Discord.
-
-## 2026-12-19: LegendsA-v1.5.0
-
-Previous release: LegendsA-v1.4.0. Game version: Pokemon Legends: Arceus 1.1.1. Same game code as 1.3.0, so nothing
-is rebuilt on start.
-
 - Online play on community servers (experimental, off until a server's address is typed in Options > Online and
   Online play ticked; offline and nearby play unchanged). There is no official server: lzaserver, the server anyone
   can run, has its own repository and releases (MrWifi1143/LZA-Server; contrib/lzaserver here, laid out there by
