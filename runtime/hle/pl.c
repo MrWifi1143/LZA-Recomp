@@ -88,6 +88,115 @@ static uint8_t *ttc_face0(const uint8_t *f, size_t len, size_t *out_len) {
     return out;
 }
 
+// A font's characters (the game's font engine reads its "cmap"): the glyph of cp in one subtable, format 4 or 12
+static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static uint32_t *cmap_read(const uint8_t *t, size_t len) {  // -> [0x110000] glyphs (free it), NULL: no such subtable
+    if (len < 4) return NULL;
+    const uint8_t *best = NULL;
+    size_t room = 0;
+    int rank = 0;
+    for (uint32_t i = 0, n = be16(t + 2); i < n && 12 + 8 * (size_t)i <= len; i++) {
+        uint32_t pid = be16(t + 4 + 8 * i), eid = be16(t + 6 + 8 * i), off = be32(t + 8 + 8 * i);
+        if ((size_t)off + 16 > len || (pid != 0 && pid != 3) || (pid == 3 && eid != 1 && eid != 10)) continue;
+        int r = be16(t + off) == 12 ? 2 : be16(t + off) == 4 ? 1 : 0;
+        if (r > rank) rank = r, best = t + off, room = len - off;
+    }
+    uint32_t *map = best ? calloc(0x110000, 4) : NULL;
+    if (!map) return NULL;
+    if (rank == 2) {
+        for (uint32_t i = 0, n = be32(best + 12); i < n && 28 + 12 * (size_t)i <= room; i++) {
+            uint32_t a = be32(best + 16 + 12 * i), b = be32(best + 20 + 12 * i), g = be32(best + 24 + 12 * i);
+            for (uint32_t c = a; c <= b && c < 0x110000; c++) map[c] = g + (c - a);
+        }
+        return map;
+    }
+    uint32_t sc = be16(best + 6) / 2;
+    if (16 + 8 * (size_t)sc > room) { free(map); return NULL; }
+    for (uint32_t i = 0; i < sc; i++) {
+        uint32_t b = be16(best + 14 + 2 * i), a = be16(best + 16 + 2 * sc + 2 * i), delta = be16(best + 16 + 4 * sc + 2 * i);
+        size_t ro = 16 + 6 * (size_t)sc + 2 * i;
+        uint32_t range = be16(best + ro);
+        for (uint32_t c = a; c <= b && c < 0xFFFF; c++) {
+            uint32_t g = c;
+            if (range) {
+                size_t at = ro + range + 2 * (size_t)(c - a);
+                g = at + 2 <= room ? be16(best + at) : 0;
+                if (!g) continue;
+            }
+            map[c] = (g + delta) & 0xFFFF;
+        }
+    }
+    return map;
+}
+
+// the "cmap" of map: format 4 (3, 1) and format 12 (3, 10); NULL: too many runs for format 4
+static uint8_t *cmap_write(const uint32_t *map, size_t *out_len) {
+    uint32_t n4 = 1, n12 = 0;  // (format 4 ends with a run of its own for ffff)
+    for (uint32_t c = 0; c < 0x110000; c++) {
+        bool on = map[c] && c != 0xFFFF, cont = on && c && c != 0x10000 && map[c - 1] && map[c] == map[c - 1] + 1;
+        if (on && !cont) n12++, n4 += c < 0xFFFF;
+    }
+    size_t l4 = 16 + 8 * (size_t)n4, l12 = 16 + 12 * (size_t)n12, at12 = (20 + l4 + 3) & ~(size_t)3;
+    uint8_t *t = l4 <= 0xFFFF ? calloc(1, at12 + l12) : NULL;
+    if (!t) return NULL;
+    put16(t + 2, 2);
+    put16(t + 4, 3), put16(t + 6, 1), put32(t + 8, 20);
+    put16(t + 12, 3), put16(t + 14, 10), put32(t + 16, (uint32_t)at12);
+    uint8_t *f = t + 20, *g = t + at12;
+    uint32_t sr = 1, es = 0;
+    while (sr * 2 <= n4) sr *= 2, es++;
+    put16(f, 4), put16(f + 2, (uint32_t)l4), put16(f + 6, n4 * 2), put16(f + 8, sr * 2), put16(f + 10, es), put16(f + 12, (n4 - sr) * 2);
+    put16(g, 12), put32(g + 4, (uint32_t)l12), put32(g + 12, n12);
+    uint32_t i4 = 0, i12 = 0;
+    for (uint32_t c = 0; c < 0x110000;) {
+        if (!map[c] || c == 0xFFFF) { c++; continue; }
+        uint32_t e = c;
+        while (e + 1 < 0x110000 && e + 1 != 0xFFFF && e + 1 != 0x10000 && map[e + 1] == map[e] + 1) e++;
+        if (c < 0xFFFF) {
+            put16(f + 14 + 2 * i4, e), put16(f + 16 + 2 * n4 + 2 * i4, c), put16(f + 16 + 4 * n4 + 2 * i4, (map[c] - c) & 0xFFFF);
+            i4++;
+        }
+        put32(g + 16 + 12 * i12, c), put32(g + 20 + 12 * i12, e), put32(g + 24 + 12 * i12, map[c]);
+        i12++, c = e + 1;
+    }
+    put16(f + 14 + 2 * i4, 0xFFFF), put16(f + 16 + 2 * n4 + 2 * i4, 0xFFFF), put16(f + 16 + 4 * n4 + 2 * i4, 1);
+    *out_len = at12 + l12;
+    return t;
+}
+
+// The game's font engine takes '?' of every shared font for the characters it doesn't have, and crashes at the start
+// without one (both games: signal 11 at 38, whatever the language). Debian's / Ubuntu's Droid Sans Fallback has no Latin
+// at all: its full-width letters (ff01-ff5e) stand in for the ASCII it lacks. -> the font (d, or a new one and d freed),
+// NULL (d freed): no '?' to be had, another font then.
+static uint8_t *font_ascii(uint8_t *d, size_t *len, const char *path) {
+    uint8_t *e = NULL;
+    for (uint32_t i = 0, n = *len >= 12 ? be16(d + 4) : 0; i < n && 28 + 16 * (size_t)i <= *len && !e; i++)
+        if (!memcmp(d + 12 + 16 * i, "cmap", 4)) e = d + 12 + 16 * i;
+    if (!e || (size_t)be32(e + 8) + be32(e + 12) > *len) return d;  // (nothing we can read: as it is)
+    uint32_t *map = cmap_read(d + be32(e + 8), be32(e + 12));
+    if (!map || map['?']) { free(map); return d; }
+    uint32_t added = 0;
+    for (uint32_t c = 0x21; c < 0x7F; c++)
+        if (!map[c] && map[c + 0xFEE0]) map[c] = map[c + 0xFEE0], added++;
+    size_t tl = 0, at = (*len + 3) & ~(size_t)3;
+    uint8_t *t = map['?'] ? cmap_write(map, &tl) : NULL, *out = t ? calloc(1, at + tl) : NULL;
+    free(map);
+    if (out) {
+        memcpy(out, d, *len);
+        memcpy(out + at, t, tl);
+        uint32_t sum = 0;
+        for (size_t i = 0; i < tl; i += 4) sum += be32(t + i);  // (both subtables end on 4 bytes)
+        uint8_t *oe = out + (e - d);
+        put32(oe + 4, sum), put32(oe + 8, (uint32_t)at), put32(oe + 12, (uint32_t)tl);
+        *len = at + tl;
+        LOG("[pl] %s has no Latin letters: its full-width ones used (%u)\n", path, added);
+    } else LOG("[pl] %s has no '?': not used (the game's font engine needs one)\n", path);
+    free(t);
+    free(d);
+    return out;
+}
+
 static int load_one(const char *path, Font *ft) {
     for (int i = 0; i < ncache; i++)
         if (!strcmp(cache[i].path, path)) { *ft = cache[i].f; return 1; }
@@ -106,6 +215,7 @@ static int load_one(const char *path, Font *ft) {
         d = f0;
         len = l2;
     }
+    if (!(d = font_ascii(d, &len, path))) return 0;
     void *p = hle_alloc(len + 16);
     memcpy(p, d, len);
     free(d);
@@ -138,11 +248,11 @@ static const char *const zh_cn[] = {
     "fonts/nintendo_udsg-r_org_zh-cn_003.bfttf", "fonts/nintendo_udsg-r_org_zh-cn_003.ttf",
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "C:/Windows/Fonts/simsun.ttc",
     "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
     "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc", "/usr/share/ghostscript/Resource/CIDFSubst/DroidSansFallback.ttf",
-    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"};
+    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",  // (no Latin letters of their own: last)
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf"};
 static const char *const zh_tw[] = {
     "fonts/nintendo_udjxh-db_zh-tw_003.bfttf", "fonts/nintendo_udjxh-db_zh-tw_003.ttf",
     "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/mingliu.ttc"};  // (then the Simplified Chinese choice)
@@ -151,10 +261,10 @@ static const char *const ko[] = {
     "C:/Windows/Fonts/gulim.ttc", "/System/Library/Fonts/AppleSDGothicNeo.ttc",
     "/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "/usr/share/fonts/naver-nanum/NanumGothic.ttf",
     "/usr/share/fonts/nanum/NanumGothic.ttf", "/usr/share/fonts/TTF/NanumGothic.ttf",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
     "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc", "/usr/share/ghostscript/Resource/CIDFSubst/DroidSansFallback.ttf"};
+    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc", "/usr/share/ghostscript/Resource/CIDFSubst/DroidSansFallback.ttf",  // (no Latin letters of their own: last)
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", "/usr/share/fonts/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf"};
 
 static const Font *get_locked(int t);
 
