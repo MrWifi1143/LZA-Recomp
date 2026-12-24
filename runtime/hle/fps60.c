@@ -716,6 +716,60 @@ static int pla_race_timer_hook(Cpu *c, uint64_t addr) {
     return 0;
 }
 
+// The throw's own timers. The player's field script (bin/haxe/release/field/field_player_script.blua, class
+// player.state.throw_sub.LifeSpan) counts them down by 1 an update: the 20 updates a throw may take to reach its
+// animation's release point (0.67 s at 30 fps, 0.14 s at 144; run out, the throw is cancelled), the camera's 10 after a
+// throw, and the time a heavy item's slowed motion takes to come back to speed. A Heavy Ball's slow throw reaches its
+// release after ~0.3 s: from about 72 fps up the animation played and no ball came out, nor a Pokemon caught in one
+// (GitHub #6; measured 2026-12-24: 10 of 10 throws at 60 fps, 5 of 10 at 144). LifeSpan.Update's "- 1" is a constant of
+// the loaded script: found when the game loads it (by its exact code), and 1 only on the updates where 30 fps time moved
+// on a frame (rt_pla_tick), 0 on the others. LARECOMP_PLA_THROW_SCALE=0 turns it off with the flight's.
+#define PLA_LUA_LOADBUFFERX 0x70000555e0ull
+#define PLA_PLAYER_SCRIPT 0x7001d1a2c0ull  // (runs the player's field script, once an update)
+#define PLA_LIFESPAN_UPDATE 605  // (which of the main chunk's functions)
+static const uint32_t k_lifespan_code[10] = {0x404047, 0x80004020, 0x8000801e, 0x404047, 0xc0804e,
+                                             0x8080400a, 0x40c04c, 0x1000065, 0x66, 0x800026};
+static uint64_t g_lifespan[4];  // (its Proto in the loaded scripts, the newest over the oldest)
+// Its "1" in memory; NULL: not that function (Lua 5.3's Proto: sizek +0x14, sizecode +0x18, k +0x30, code +0x38)
+static int64_t *lifespan_one(uint64_t proto) {
+    if (proto < 0x7000000000ull) return NULL;
+    const uint8_t *f = (const uint8_t *)(uintptr_t)proto;
+    uint64_t k = *(const uint64_t *)(f + 0x30), code = *(const uint64_t *)(f + 0x38);
+    if (*(const int32_t *)(f + 0x14) != 4 || *(const int32_t *)(f + 0x18) != 10 || k < 0x7000000000ull || code < 0x7000000000ull ||
+        k >> 40 || code >> 40 || memcmp((const void *)(uintptr_t)code, k_lifespan_code, sizeof k_lifespan_code)) return NULL;
+    int64_t *one = (int64_t *)(uintptr_t)(k + 2 * 16);  // (constants: 0, "m_Life", 1, "IsAlive"; a value and its type each)
+    return *(const int32_t *)(one + 1) == 0x13 && (*one == 0 || *one == 1) ? one : NULL;
+}
+
+static int pla_lua_load_hook(Cpu *c, uint64_t addr) {
+    uint64_t L = c->x[0], buf = c->x[1], len = c->x[2];
+    if (len < 4096 || memcmp((const void *)(uintptr_t)buf, "\x1bLua", 4)) return 0;
+    rt_call_original(c, addr);
+    if ((uint32_t)c->x[0]) return 1;
+    uint64_t top = *(const uint64_t *)(uintptr_t)(L + 0x10);  // (the loaded function: a Lua closure, its Proto at +0x18)
+    uint64_t cl = *(const uint64_t *)(uintptr_t)(top - 16), type = *(const uint32_t *)(uintptr_t)(top - 8);
+    uint64_t p = type == 0x46 && cl >= 0x7000000000ull ? *(const uint64_t *)(uintptr_t)(cl + 0x18) : 0;
+    if (!p || *(const int32_t *)(uintptr_t)(p + 0x20) <= PLA_LIFESPAN_UPDATE) return 1;
+    uint64_t f = ((const uint64_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(p + 0x40))[PLA_LIFESPAN_UPDATE];
+    if (!lifespan_one(f)) return 1;
+    memmove(g_lifespan + 1, g_lifespan, sizeof g_lifespan - sizeof *g_lifespan);
+    g_lifespan[0] = f;
+    static bool said;
+    if (!said) said = true, LOG("[pla] throw timers count 30 fps time\n");
+    return 1;
+}
+
+static int pla_player_script_hook(Cpu *c, uint64_t addr) {
+    (void)c, (void)addr;
+    int64_t step = rt_pla_tick(0xa2c0);
+    for (int i = 0; i < 4; i++) {
+        int64_t *one = g_lifespan[i] ? lifespan_one(g_lifespan[i]) : NULL;  // (looked at again: a script gone is left alone)
+        if (one) *one = step;
+        else g_lifespan[i] = 0;
+    }
+    return 0;
+}
+
 // A character's physics step (f_7002ae3150: x0 the body, x1 its step info, [x1] the step's time) takes a fixed bite of
 // gravity out of the body's vertical speed each step - Wyrdeer: 24.5 / 30 = 0.8167 m/s a step, whatever the step's time.
 // At 144 fps that is 4.8x the gravity: ridden jumps topped out at ~0.5 m instead of ~2 m (player report, measured
@@ -826,6 +880,8 @@ void pla60_configure(const char *exefs) {
             if (!getenv("LARECOMP_PLA_THROW_SCALE") || atoi(getenv("LARECOMP_PLA_THROW_SCALE"))) {
                 rt_register_fnhook_at(PLA_THROW_FRAMES, pla_throw_frames_hook);
                 rt_register_fnhook_at(PLA_FALL_TIME, pla_fall_time_hook);
+                rt_register_fnhook_at(PLA_LUA_LOADBUFFERX, pla_lua_load_hook);
+                rt_register_fnhook_at(PLA_PLAYER_SCRIPT, pla_player_script_hook);
             }
             if (!getenv("LARECOMP_PLA_BAIT_SCALE") || atoi(getenv("LARECOMP_PLA_BAIT_SCALE"))) {
                 rt_register_fnhook_at(PLA_BAIT_UPDATE, pla_bait_hook);
