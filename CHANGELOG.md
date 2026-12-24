@@ -3,7 +3,27 @@
 Releases are tagged per game: `LegendsA-v*` (PL:A Recomp, branch `LegendsA`) and `LegendsZA-v*` (PL:Z-A Recomp,
 branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
-## Unreleased (branch `LegendsZA`)
+## 2026-12-24: LegendsZA-v1.4.1
+
+Previous release: LegendsZA-v1.4.0. Game version: Pokemon Legends: Z-A 2.0.2. A hotfix release. Same game code as 1.2.0, so nothing
+is rebuilt on start.
+
+- Linux: no crash right after PLAY (signal 11 accessing 0x38) on PCs with Debian's / Ubuntu's Droid Sans Fallback font,
+  whatever the graphics card and language: that font has no Latin letters, and the game's font engine needs a "?" in
+  every font. Found through an Arceus report (GitHub #14).
+- RecompLauncher can install and start the game again: its recomplauncher.json didn't fit the launcher's schema, so the
+  launcher skipped the whole file. On Linux it starts and sets up the AppImage. Under the launcher the game no longer
+  looks for updates itself (the launcher brings them), and the setup step says so and stops at once when the same game
+  files are already set up, or rebuilds only the game code. A .nup can be picked (no keys needed). By Xarishark (GitHub
+  pull requests #7, #9 and #11).
+  On Linux, settings, saves and logs are now in the launcher's own data folder for the game (recompdata in the game's
+  folder). Played through the launcher on Linux before: the old folder ~/.local/share/zarecomp is left as it is - move its
+  save folder into recompdata yourself. The AppImage started without the launcher and Windows are unchanged.
+
+## 2026-12-19: LegendsZA-v1.4.0
+
+Previous release: LegendsZA-v1.3.1. Game version: Pokemon Legends: Z-A 2.0.2. Same game code as 1.2.0, so nothing is
+rebuilt on start.
 
 - Modding with Legends Studio (released alongside, 0.50.0-alpha): the Lua mod API (mods' scripts: people, Pokémon,
   items, time, talk prompts, speech bubbles, overlay drawing and menus, keys and mouse, sounds, storage that follows the
@@ -24,12 +44,6 @@ branch `LegendsZA`). The Windows zips hold no game files and no game code.
   game). The AppImage keeps a ZARecomp entry, so RecompLauncher can set it up ("Its setup program is
   missing"). Select game folder works without a desktop portal's file chooser (niri and other tiling setups): zenity /
   kdialog are used, or the folder's path can be typed in. Reported on Discord.
-
-## 2026-12-19: LegendsZA-v1.4.0
-
-Previous release: LegendsZA-v1.3.1. Game version: Pokemon Legends: Z-A 2.0.2. Same game code as 1.2.0, so nothing is
-rebuilt on start.
-
 - Online play on community servers (experimental, off until a server's address is typed in Options > Online and
   Online play ticked; offline and nearby play unchanged). There is no official server: lzaserver, the server anyone
   can run, has its own repository and releases (MrWifi1143/LZA-Server; contrib/lzaserver here, laid out there by
