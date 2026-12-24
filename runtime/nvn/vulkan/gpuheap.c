@@ -33,6 +33,7 @@
 // Arceus: Intel UHD on Windows (8 GB) failed the whole import outright (vkAllocateMemory -2 for 3812 MB): shader global
 // memory read zeros and every dialog and button text was blank (its text shaders read the font data through it).
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@
 #if defined(__linux__) || defined(_WIN32)
 #include <pthread.h>
 #ifdef _WIN32
+#include <malloc.h>
 #include <windows.h>
 #else
 #include <sys/mman.h>
@@ -115,6 +117,61 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | \
                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
 
+// (decide) Whether imported host memory can back the heap window's sparse buffer: the memory types a host pointer
+// import may use and those a sparse buffer takes must meet. On NVIDIA they don't (host memory: types 0xc, the buffer:
+// 0x2 - checked on Linux, RTX 4090) though the driver says such a buffer can be imported into; exec.c found out only
+// at the first chunk and imported the window whole instead - all 3.8 GB of it (Arceus: an RTX 2050 laptop with 8 GB of RAM, blank text and no models) on the small heaps the
+// lazy import is for. A device of our own for the check (the game's comes later); true when unsure.
+static bool host_sparse_types_meet(uint32_t qfam) {
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = qfam, .queueCount = 1,
+                                  .pQueuePriorities = &prio};
+    const char *ext[] = {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    VkPhysicalDeviceFeatures f = {.sparseBinding = VK_TRUE, .sparseResidencyBuffer = VK_TRUE};
+    VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
+                              .enabledExtensionCount = 2, .ppEnabledExtensionNames = ext, .pEnabledFeatures = &f};
+    VkDevice dev;
+    if (vkCreateDevice(H.phys, &dci, NULL, &dev) != VK_SUCCESS) return true;
+    bool meet = true;
+    PFN_vkGetMemoryHostPointerPropertiesEXT props =
+        (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(dev, "vkGetMemoryHostPointerPropertiesEXT");
+    const size_t sz = 1u << 20;  // (aligned well past minImportedHostPointerAlignment)
+#ifdef _WIN32
+    void *mem = _aligned_malloc(sz, 1u << 16);
+#else
+    void *mem = NULL;
+    if (posix_memalign(&mem, 1u << 16, sz)) mem = NULL;
+#endif
+    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = CHUNK,
+                             .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                      VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+    VkBuffer buf = VK_NULL_HANDLE;
+    if (props && mem) {
+        memset(mem, 0, sz);
+        VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        if (props(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, mem, &mp) == VK_SUCCESS &&
+            vkCreateBuffer(dev, &bi, NULL, &buf) == VK_SUCCESS) {
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(dev, buf, &req);
+            meet = (mp.memoryTypeBits & req.memoryTypeBits) != 0;
+            if (!meet) LOG("[vk] guest heap: host memory imports (memory types %#x) can't back a sparse buffer (%#x)\n",
+                           mp.memoryTypeBits, req.memoryTypeBits);
+            vkDestroyBuffer(dev, buf, NULL);
+        }
+    }
+#ifdef _WIN32
+    _aligned_free(mem);
+#else
+    free(mem);
+#endif
+    vkDestroyDevice(dev, NULL);
+    return meet;
+}
+
 // Whether the host import should be lazy on this device (it has VK_EXT_external_memory_host): where the import's pinned
 // memory is scarce - an integrated GPU (its memory is the system's, the driver's budget for it a part), or a heap the
 // import may land in under 6 GB - and only if the device can bind imported host memory into a sparse buffer.
@@ -159,6 +216,8 @@ static bool host_lazy_wanted(const VkPhysicalDeviceFeatures *f) {
         vkGetPhysicalDeviceExternalBufferProperties(H.phys, &xi, &xp);
         if (!(xp.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
             why = "host memory can't back a sparse buffer";
+        else if (!table_on && !host_sparse_types_meet(q))
+            why = "host memory can't back a sparse buffer (memory types)";
     }
     const char *who = table_on ? "LARECOMP_CHUNK_TABLE=1" : force ? "LARECOMP_LAZY_IMPORT=1" : integrated ? "integrated GPU" : "small heap";
     if (table_on || (why && !table_off)) {

@@ -3736,6 +3736,9 @@ static VkDescriptorBufferInfo gmem_info(void) {
     if (want > HEAP_MAX) want = HEAP_MAX;
     if (!off && want > gmem_size && !gmem_import(want)) {
         LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
+        // (what a player sees: no characters, no text, stretched shapes - the GPU can't read the game's memory)
+        LOG("[vk] OUT OF GRAPHICS MEMORY: the driver wouldn't share %llu MB of the game's memory with the GPU - characters "
+            "and text will be missing. LARECOMP_CHUNK_TABLE=1 imports it in parts instead.\n", (unsigned long long)(want >> 20));
         off = 1;
     }
     if (gmem_buf) return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_size};
