@@ -519,18 +519,20 @@ static int scene60_hook(Cpu *c, uint64_t addr) {
     if (!g_move_fps && legends_set_fps(60)) g_move_fps = g_settings.fps, LOG("[za] scripted scene: 60 fps for now\n");
     return 0;
 }
-// Ladders above 60 fps: at 120 fps the player climbed to the top (10.1 m on the ladder by the Vert district's alley,
+// Ladders at 45 fps and above 60: at 120 fps the player climbed to the top (10.1 m on the ladder by the Vert district's alley,
 // -721.6 0 -885.3), stood there half a second and fell back down - the step off at the top (the game's LadderEnd)
 // never moved them; at 60 fps it lifts them onto the roof (11.6 m). Measured 2026-12-19 with the reporter's save (Discord
 // 1581242728552071209). Until that step is found, a climb runs at 60 fps: the player's body going straight up or down
 // (x and z unchanged to a tenth of a millimetre, y by 3 mm to 15 cm a frame) for 6 frames in a row, and 3 s after the last
-// such frame - the step at the top comes right after the climb. LARECOMP_ZA_LADDER60=0: off.
+// such frame - the step at the top comes right after the climb. The same fall at 45 fps (measured 2026-12-26); 30 and 60
+// are the game's own rates. LARECOMP_ZA_LADDER60=0: off.
 bool warp_player_now(float pos[3], float *yaw);  // (hle/warp.c)
 void warp_follow_player(void);
 static void ladder60(void) {
+    bool own = g_settings.fps == 60 || g_settings.fps <= 30;
     static int on = -1;
     if (on < 0) on = !(getenv("LARECOMP_ZA_LADDER60") && atoi(getenv("LARECOMP_ZA_LADDER60")) == 0);
-    if (!on || (g_settings.fps <= 60 && !g_move_fps)) return;
+    if (!on || (own && !g_move_fps)) return;
     warp_follow_player();  // (the bodies' steps watched from now on: hle/warp.c)
     static float last[3];
     static bool have;
@@ -544,7 +546,7 @@ static void ladder60(void) {
     if (run < 6) return;
     uint64_t until = plat_now_ns() + 3000000000ull;
     if (until > atomic_load(&g_move_until)) atomic_store(&g_move_until, until);
-    if (!g_move_fps && g_settings.fps > 60 && legends_set_fps(60)) g_move_fps = g_settings.fps, LOG("[za] ladder: 60 fps for now\n");
+    if (!g_move_fps && !own && legends_set_fps(60)) g_move_fps = g_settings.fps, LOG("[za] ladder: 60 fps for now\n");
 }
 
 void za_fixes_present(void) {  // (each present: za_options_present)

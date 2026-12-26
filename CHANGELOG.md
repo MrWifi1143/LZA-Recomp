@@ -3,7 +3,7 @@
 Releases are tagged per game: `LegendsA-v*` (PL:A Recomp, branch `LegendsA`) and `LegendsZA-v*` (PL:Z-A Recomp,
 branch `LegendsZA`). The Windows zips hold no game files and no game code.
 
-## 2026-12-24: LegendsZA-v1.4.1
+## 2026-12-26: LegendsZA-v1.4.1
 
 Previous release: LegendsZA-v1.4.0. Game version: Pokemon Legends: Z-A 2.0.2. A hotfix release. Same game code as 1.2.0, so nothing
 is rebuilt on start.
@@ -11,6 +11,8 @@ is rebuilt on start.
 - Linux: no crash right after PLAY (signal 11 accessing 0x38) on PCs with Debian's / Ubuntu's Droid Sans Fallback font,
   whatever the graphics card and language: that font has no Latin letters, and the game's font engine needs a "?" in
   every font. Found through an Arceus report (GitHub #14).
+- Ladders at the 45 fps setting: the player climbed to the top and fell back down (1.4.0 fixed this only above 60 fps). A climb
+  now runs at 60 fps there too.
 - RecompLauncher can install and start the game again: its recomplauncher.json didn't fit the launcher's schema, so the
   launcher skipped the whole file. On Linux it starts and sets up the AppImage. Under the launcher the game no longer
   looks for updates itself (the launcher brings them), and the setup step says so and stops at once when the same game
