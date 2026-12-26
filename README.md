@@ -7,7 +7,7 @@
   <img alt="Platforms: Windows and Linux" src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2EA44F?style=for-the-badge">
 </p>
 <p align="center">
-  <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+  <a href="https://recomplauncher.com/game/lza-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 </p>
 
 A native PC port of **Pokémon Legends: Z-A** (Nintendo Switch, **version 2.0.2**) by **static recompilation**: the game's
@@ -80,6 +80,7 @@ What you need, all from your own Switch:
 - the base game and the **2.0.2 update**, dumped as `.nsp` (or `.xci` for the game card)
 - `prod.keys` (dumped with Lockpick_RCM)
 - optional: the Mega Dimension DLC `.nsp`, if you own it
+- or all of it in one `.nup`, made from your own dump with [NUP](https://github.com/a55uka/nup): it isn't encrypted, so it needs no `prod.keys`
 
 Put the `.nsp` / `.xci` files in one folder and pick it in the launcher (**Game Files**). The recomp reads them itself, like the
 emulators do: it applies the 2.0.2 update over the base game, writes only what it needs (the game code, one RomFS

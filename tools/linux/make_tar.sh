@@ -60,7 +60,7 @@ cat > "$D/$NAME" <<EOF
 # to. Extra arguments go to the game (e.g. --play skips the start screen).
 HERE=\$(cd "\$(dirname "\$(readlink -f "\$0")")" && pwd)
 export LARECOMP_LOADER="\$HERE/lib/ld-linux-x86-64.so.2" LARECOMP_SELF="\$HERE/lasrecomp"
-export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\$HERE}"
+export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\${RECOMPLAUNCHER_DATA:-\$HERE}}"  # (RecompLauncher: the game's {data})
 exec "\$LARECOMP_LOADER" --library-path "\$HERE/lib" "\$LARECOMP_SELF" "\$@"
 EOF
 chmod +x "$D/$NAME"

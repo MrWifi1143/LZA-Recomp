@@ -68,6 +68,9 @@ void setup_start(const char *folder);
 // [--game <DLC>] [--keys <prod.keys>]): `game` is the folder or the .nsp / .xci picked; lines "progress <0..1> <step>"
 // go to out as it runs. Returns the exit code: 0 ready to play, 20 + (SETUP_FAIL_* - SETUP_FAIL_NOT_FOUND) when it failed.
 int setup_prepare(const char *game, FILE *out);
+// Each --game path given to --prepare (the game, then the update and the DLC): a run again with the same ones, set up
+// already, prints "progress 1 Already set up" and returns 0 at once.
+void setup_prepare_input(const char *path);
 int setup_state(void);         // SETUP_*
 float setup_progress(void);    // 0..1 while running
 bool setup_running(void);
