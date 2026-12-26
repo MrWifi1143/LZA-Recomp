@@ -20,10 +20,11 @@ cat > "$A/AppRun" <<EOF
 # $TITLE as an AppImage: lasrecomp through its own lib/ld-linux-x86-64.so.2 and lib/ (glibc, SDL 3, FFmpeg, shaderc),
 # so it runs on any recent x86-64 Linux, immutable ones too; the GPU driver is the system's. The AppImage can't be
 # written to: game files, saves, settings and caches live in \${XDG_DATA_HOME:-~/.local/share}/$DATA.
-# LARECOMP_DATA_ROOT=<folder> puts them elsewhere. Extra arguments go to the game (e.g. --play skips the start screen).
+# LARECOMP_DATA_ROOT=<folder> puts them elsewhere, and so does RecompLauncher (RECOMPLAUNCHER_DATA: its {data}, in the
+# game's folder). Extra arguments go to the game (e.g. --play skips the start screen).
 HERE=\$(cd "\$(dirname "\$(readlink -f "\$0")")" && pwd)
 DATA_HOME=\${XDG_DATA_HOME:-\$HOME/.local/share}
-export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\$DATA_HOME/$DATA}"
+export LARECOMP_DATA_ROOT="\${LARECOMP_DATA_ROOT:-\${RECOMPLAUNCHER_DATA:-\$DATA_HOME/$DATA}}"
 mkdir -p "\$LARECOMP_DATA_ROOT"
 export LARECOMP_LOADER="\$HERE/lib/ld-linux-x86-64.so.2" LARECOMP_SELF="\$HERE/lasrecomp"
 exec "\$LARECOMP_LOADER" --library-path "\$HERE/lib" "\$LARECOMP_SELF" "\$@"

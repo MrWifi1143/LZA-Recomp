@@ -67,6 +67,13 @@ typedef struct {
     char detail[256];                              // the image check's result
 } NxCheck;
 const NxCheck *nxpkg_check(const NxPkg *p);
+// SHA-256 (with the CPU's SHA instructions where it has them), also for runtime/nup.c's file checks: new, update as
+// often as needed, final (writes the hash and frees it).
+typedef struct NxSha NxSha;
+NxSha *nxpkg_sha_new(void);
+void nxpkg_sha_update(NxSha *c, const void *p, size_t n);
+void nxpkg_sha_final(NxSha *c, uint8_t out[32]);
+
 // For a report when the files are fine but the image isn't (a packing to fix the reader for): the NCAs' headers,
 // section tables, key generations, the update's patch tables, and the image's RomFS header and where its tables came
 // from (romfs: the image written).

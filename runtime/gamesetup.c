@@ -3,7 +3,8 @@
 // exefs/ is copied into <data root>/extracted (hard links where the file system allows), the RomFS image is copied
 // or built (runtime/romfs_build.c), then the game code is recompiled from exefs/ (runtime/gamebuild.c).
 // No extracted files but .nsp / .xci: read out of those instead (runtime/nxpkg.c), the newest update that makes a
-// supported build (1.1.1 for Arceus), the exefs checked before the old game files are replaced.
+// supported build (1.1.1 for Arceus), the exefs checked before the old game files are replaced. A .nup the same way,
+// without keys (runtime/nup.c).
 #include "gamesetup.h"
 
 #include <SDL3/SDL.h>
@@ -19,6 +20,7 @@
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "hle.h"
+#include "nup.h"
 #include "nxpkg.h"
 #include "paths.h"
 #include "platform.h"
@@ -312,6 +314,78 @@ static bool from_packages(void) {
     return ok;
 }
 
+// From the player's .nup (runtime/nup.c: unencrypted, no keys), the same way: the exefs of each update in it (newest
+// first, then the base game alone) until one is a supported build, then the RomFS image (the base game's tree with
+// that update's laid over it) and any add-on content. An update's .nup without the base game's isn't enough.
+static const uint64_t NUP_TITLES[] = {TITLE_PLA, TITLE_EEVEE, TITLE_PIKACHU, 0};  // (the games a .nup is read for)
+static bool from_nup(void) {
+    char why[512] = "";
+    g_state = SETUP_UNPACKING;
+    g_fail_file[0] = 0;
+    Nup *p = nup_open(g_folder, NUP_TITLES, why, sizeof why);
+    if (!p) {
+        LOG("[setup] .nup in %s: %s\n", g_folder, why);
+        g_state = SETUP_FAIL_UNPACK;
+        return false;
+    }
+    if (!nup_has_base(p)) {
+        LOG("[setup] .nup: %s, not the base game\n", nup_update_count(p) ? "only an update" : "only add-on content");
+        g_state = nup_update_count(p) ? SETUP_FAIL_NO_BASE : SETUP_FAIL_NOT_FOUND;
+        nup_close(p);
+        return false;
+    }
+    int pick = -1, n = nup_update_count(p), order[17], no = 0;
+    for (int u = 1; u <= n && no < 16; u++) order[no++] = u;
+    order[no++] = 0;
+    for (int i = 0; pick < 0 && i < no; i++) {
+        int u = order[i];
+        plat_remove_tree(UNPACK_TMP);
+        mkdir(UNPACK_TMP, 0755);
+        if (!nup_write_exefs(p, u, UNPACK_TMP "/exefs", why, sizeof why)) {
+            LOG("[setup] .nup exefs: %s\n", why);
+            break;
+        }
+        bool good = game_ok(UNPACK_TMP "/exefs") && !game_pla_unsupported(UNPACK_TMP "/exefs");
+        char mid[17];
+        game_module_id(UNPACK_TMP "/exefs", mid);
+        LOG("[setup] .nup %s v%u (main %s): %s\n", u ? "update" : "base game", nup_update_version(p, u), mid,
+            good ? "supported" : game_ok(UNPACK_TMP "/exefs") ? "not this build (Legends: Arceus needs 1.1.1)" : "not this game");
+        if (good) pick = u;
+    }
+    if (pick < 0) {
+        const char *file;
+        int bad = nup_damaged(p, &file);
+        if (bad) snprintf(g_fail_file, sizeof g_fail_file, "%s", file);
+        g_state = bad == 1 ? SETUP_FAIL_DAMAGED_BASE : bad == 2 ? SETUP_FAIL_DAMAGED_UPDATE : why[0] ? SETUP_FAIL_UNPACK
+                : game_pla_unsupported(UNPACK_TMP "/exefs") ? SETUP_FAIL_PLA_VERSION : SETUP_FAIL_VERSION;
+        plat_remove_tree(UNPACK_TMP);
+        nup_close(p);
+        return false;
+    }
+    rt_remove_game_files(ROOT);  // (an earlier or interrupted setup's)
+    mkdir(ROOT, 0755);
+    bool ok = rename(UNPACK_TMP "/exefs", ROOT "/exefs") == 0;
+    plat_remove_tree(UNPACK_TMP);
+    g_phase0 = 0, g_phase1 = 0.15f;
+    why[0] = 0;
+    Uint64 t0 = SDL_GetTicks();
+    if (ok && !nup_write_romfs(p, pick, ROOT "/romfs.bin", copy_progress, why, sizeof why)) LOG("[setup] .nup romfs image: %s\n", why), ok = false;
+    bool tables_bad = ok && !romfs_check(ROOT "/romfs.bin", why, sizeof why);
+    if (tables_bad) LOG("[setup] .nup romfs image: %s - the game wouldn't find its own files\n", why), ok = false;
+    if (ok) LOG("[setup] .nup romfs image written and checked in %.1f s\n", (double)(SDL_GetTicks() - t0) / 1000);
+    if (ok && nup_has_dlc(p)) {
+        if (nup_write_dlc(p, ROOT "/dlc.bin", why, sizeof why)) LOG("[setup] .nup add-on content written\n");
+        else LOG("[setup] .nup add-on content skipped: %s\n", why);
+    }
+    const char *file;
+    int bad = ok ? 0 : nup_damaged(p, &file);
+    if (bad) snprintf(g_fail_file, sizeof g_fail_file, "%s", file);
+    nup_close(p);
+    if (!ok) g_state = bad == 1 ? SETUP_FAIL_DAMAGED_BASE : bad == 2 ? SETUP_FAIL_DAMAGED_UPDATE : tables_bad ? SETUP_FAIL_ROMFS
+                     : strstr(why, "can't write") || strstr(why, "write failed") ? SETUP_FAIL_COPY : SETUP_FAIL_UNPACK;
+    return ok;
+}
+
 static bool build_code(void) {
     if (!gamebuild_available()) { g_state = SETUP_FAIL_TOOLS; return false; }
     // One compiler process per thread, as far as the memory goes: the generator and Windows take ~4 GB, each compiler
@@ -332,9 +406,70 @@ static bool build_code(void) {
     return true;
 }
 
+// What a launcher's full setup was made from (--prepare): each --game path (the game, then the update / DLC ones) and
+// its size (a folder: its files' total, a few levels deep), one per line. Written last, through a temp file; any full
+// setup deletes it first, so a cut-off one never looks done. Another copy picked, or none recorded: set up again.
+#define STAMP "extracted.stamp"  // (in the data root)
+static char g_inputs[4][1024];
+static int g_ninputs;
+void setup_prepare_input(const char *path) {
+    if (path && *path && g_ninputs < 4) snprintf(g_inputs[g_ninputs++], sizeof g_inputs[0], "%s", path);
+}
+
+static uint64_t input_size(const char *p, int depth) {
+    struct stat st;
+    if (stat(p, &st)) return 0;
+    if (!S_ISDIR(st.st_mode)) return (uint64_t)st.st_size;
+    uint64_t n = 0;
+    DIR *d = depth < 5 ? opendir(p) : NULL;
+    if (!d) return 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char sub[1100];
+        snprintf(sub, sizeof sub, "%s/%s", p, e->d_name);
+        n += input_size(sub, depth + 1);
+    }
+    closedir(d);
+    return n;
+}
+
+static void stamp_text(const char *game, char *out, size_t size) {
+    size_t len = 0;
+    out[0] = 0;
+    for (int i = -1; i < g_ninputs && len < size; i++) {
+        const char *in = i < 0 ? game : g_inputs[i];
+        char p[4096];
+        if (!realpath(in, p)) snprintf(p, sizeof p, "%s", in);
+        for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+        len += (size_t)snprintf(out + len, size - len, "%s\t%llu\n", p, (unsigned long long)input_size(in, 0));
+    }
+}
+
+static bool stamp_matches(const char *game) {
+    char want[8192], have[8192];
+    stamp_text(game, want, sizeof want);
+    FILE *f = fopen(STAMP, "rb");
+    if (!f) return false;
+    size_t n = fread(have, 1, sizeof have - 1, f);
+    fclose(f);
+    have[n] = 0;
+    return !strcmp(want, have);
+}
+
+static void stamp_write(const char *game) {
+    char t[8192];
+    stamp_text(game, t, sizeof t);
+    FILE *f = fopen(STAMP ".tmp", "wb");
+    bool ok = f && fputs(t, f) >= 0;
+    if (f && fclose(f)) ok = false;
+    remove(STAMP);  // (Windows: rename doesn't replace)
+    if (!ok || rename(STAMP ".tmp", STAMP)) remove(STAMP ".tmp");
+}
+
 static void *setup_thread(void *arg) {
     (void)arg;
     g_progress = 0;
+    if (g_folder[0]) remove(STAMP);  // (a full setup: the game files about to go)
     if (!g_folder[0]) {  // only the game code (files set up already, e.g. a new version of the app)
         if (game_pla_unsupported(ROOT "/exefs")) g_state = SETUP_FAIL_PLA_VERSION;  // (not built for nothing)
         else if (game_romfs_broken()) g_state = SETUP_FAIL_ROMFS;
@@ -348,6 +483,13 @@ static void *setup_thread(void *arg) {
     LOG("[setup] %s: exefs %s, romfs %s, romfs.bin %s\n", g_folder, f.exefs[0] ? f.exefs : "-", f.romfs[0] ? f.romfs : "-",
         f.romfs_bin[0] ? f.romfs_bin : "-");
     if (!f.exefs[0] || (!f.romfs[0] && !f.romfs_bin[0])) {
+        if (nup_any(g_folder, NUP_TITLES)) {  // (a .nup picked, or one of this game in the folder picked: read before
+            // any .nsp / .xci beside it - another game's .nup there leaves those to be read as before)
+            if (from_nup() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
+            LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");
+            g_running = false;
+            return NULL;
+        }
         if (f.package || nxpkg_any(g_folder)) {
             if (from_packages() && build_code()) g_state = setup_ready() ? SETUP_DONE : SETUP_FAIL_BUILD;
             LOG("[setup] %s\n", g_state == SETUP_DONE ? "ready" : "failed");
@@ -444,9 +586,21 @@ int setup_prepare(const char *game, FILE *out) {
                                        "Your update file is damaged or altered (what's in it doesn't match its own checksum): dump the 1.1.1 update again from your Switch",
                                        "Your game files are intact, but the base game and the update don't fit together (or are packed in a way the setup doesn't "
                                        "expect): please send lasrecomp.log in a bug report on Discord; a fresh dump of the base game may also help"};
-    if (!game || !*game) { fprintf(out, "progress 0 No game given (--game <folder or .nsp / .xci>)\n"); return 2; }
-    LOG("[setup] --prepare %s\n", game);
-    setup_start(game);
+    // (RecompLauncher runs this again after every new release: set up with this version's game code - nothing to do;
+    // set up, the code from another version - only the code again, from extracted/, as the start screen does; set up
+    // from another copy than the one given, or not by a launcher's setup step - all set up again from `game`)
+    bool other = game && *game && !stamp_matches(game);
+    if (other) LOG("[setup] --prepare: %s isn't what the game files were set up from - setting up again\n", game);
+    if (!other && setup_ready()) {
+        LOG("[setup] --prepare: already set up\n");
+        fprintf(out, "progress 1 Already built\n");
+        fflush(out);
+        return 0;
+    }
+    bool code_only = !other && game_ok(ROOT "/exefs") && !game_pla_unsupported(ROOT "/exefs") && is_file(ROOT "/romfs.bin") && !game_romfs_broken();
+    if (!code_only && (!game || !*game)) { fprintf(out, "progress 0 No game given (--game <folder, .nup or .nsp / .xci>)\n"); return 2; }
+    LOG("[setup] --prepare %s\n", code_only ? "(game files set up: the game code only)" : game);
+    setup_start(code_only ? NULL : game);
     int last_st = -1, last_pct = -1, last_min = -2;
     float p = 0;
     while (setup_running()) {
@@ -461,7 +615,12 @@ int setup_prepare(const char *game, FILE *out) {
         SDL_Delay(200);
     }
     int st = setup_state();
-    if (st == SETUP_DONE) { fprintf(out, "progress 1 Ready to play\n"); fflush(out); return 0; }
+    if (st == SETUP_DONE) {
+        if (!code_only) stamp_write(game);
+        fprintf(out, "progress 1 Ready to play\n");
+        fflush(out);
+        return 0;
+    }
     int k = st - SETUP_FAIL_NOT_FOUND;
     bool known = k >= 0 && k < (int)(sizeof fail / sizeof *fail);
     bool damaged = st == SETUP_FAIL_DAMAGED_BASE || st == SETUP_FAIL_DAMAGED_UPDATE;
